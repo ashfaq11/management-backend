@@ -597,10 +597,6 @@ Each spa (business) using the system. Its admins and staff see only its data; a 
 - Check `spas_therapist_count_check`: `CHECK ((therapist_count >= 0))`
 - Primary key `spas_pkey`: `PRIMARY KEY (id)`
 
-**Indexes**
-
-- `spas_name_key`: `CREATE UNIQUE INDEX spas_name_key ON spas USING btree (lower(name))`
-
 ## therapist_absences
 
 Days a therapist was away; attendance counts scheduled shift days minus these.

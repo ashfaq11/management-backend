@@ -784,6 +784,10 @@ COMMENT ON COLUMN plan_past_usage.used_on IS 'Date of the earlier visit.';
 COMMENT ON COLUMN plan_past_usage.note IS 'Service or note typed for that visit.';
 COMMENT ON COLUMN plan_past_usage.created_at IS 'When it was entered in the app.';
 
+-- ======== 031_spa_name_not_unique.sql ========
+-- Two different businesses may share a name (e.g. two "Serenity Spa"s in different cities); spas are told apart by id.
+DROP INDEX IF EXISTS spas_name_key;
+
 -- ======== migration bookkeeping (same table app/migrate.py uses) ========
 CREATE TABLE IF NOT EXISTS schema_migrations(
   version TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now());
@@ -817,5 +821,6 @@ INSERT INTO schema_migrations(version) VALUES
   ('027_service_name_duration.sql'),
   ('028_appointment_discount.sql'),
   ('029_past_membership.sql'),
-  ('030_past_usage_comments.sql')
+  ('030_past_usage_comments.sql'),
+  ('031_spa_name_not_unique.sql')
 ON CONFLICT DO NOTHING;
