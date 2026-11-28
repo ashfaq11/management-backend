@@ -156,6 +156,20 @@ class AppointmentIn(BaseModel):
     duration_min: Optional[int] = Field(default=None, gt=0, le=720)  # override the service's length
     plan_type: Optional[Literal["hours", "rupees"]] = None  # pay from a plan: deducted at booking
     deduct_amount: Optional[float] = Field(default=None, gt=0, le=1000)
+    discount_type: Optional[Literal["amount", "percent", "none"]] = None  # None on edit = keep as it was
+    discount_value: Optional[float] = Field(default=None, ge=0, le=1000000)
+
+
+def apply_discount(base, b: "AppointmentIn"):
+    """(final price, rupees off, type, value) for a list price and the booking's discount."""
+    base = float(base)
+    if b.discount_type in ("amount", "percent") and b.discount_value:
+        v = float(b.discount_value)
+        if b.discount_type == "percent" and v > 100:
+            raise HTTPException(422, "A percentage discount cannot be over 100")
+        off = round(min(base, base * v / 100 if b.discount_type == "percent" else v), 2)
+        return round(base - off, 2), off, b.discount_type, v
+    return base, 0, None, None
 
 
 class StatusIn(BaseModel):
@@ -978,11 +992,12 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
     def insert_appointment(t, b: AppointmentIn, spa: int) -> int:
         th, sv, start = resolve_slot(t, b, spa)
         try:
+            price, off, dtype, dval = apply_discount(sv["price"] if b.price is None else b.price, b)
             return t.insert("""INSERT INTO appointments(customer_id,therapist_id,service_id,start_at,duration_min,price,notes,
-                                                        spa_id)
-                               VALUES(%s,%s,%s,%s,%s,%s,%s,%s)""",
+                                                        spa_id,discount,discount_type,discount_value)
+                               VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
                             (b.customer_id, th["id"], sv["id"], start, b.duration_min or sv["duration_min"],
-                             sv["price"] if b.price is None else b.price, b.notes, spa))
+                             price, b.notes, spa, off, dtype, dval))
         except pgerr.ExclusionViolation:
             raise HTTPException(409, SLOT_TAKEN)
 
@@ -1128,6 +1143,11 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
             th, sv, start = resolve_slot(t, b, u["spa"])
             # explicit price wins; a different service takes its list price; otherwise keep what was agreed
             price = b.price if b.price is not None else (sv["price"] if sv["id"] != a["service_id"] else a["price"])
+            off, dtype, dval = a.get("discount") or 0, a.get("discount_type"), a.get("discount_value")
+            if b.discount_type is not None:  # discount changed: work from the list (or typed) price again
+                base = b.price if b.price is not None else (sv["price"] if sv["id"] != a["service_id"]
+                                                            else float(a["price"]) + float(off))
+                price, off, dtype, dval = apply_discount(base, b)
             # the same rule for the length
             minutes = b.duration_min or (sv["duration_min"] if sv["id"] != a["service_id"] else a["duration_min"])
             collected = t.one("""SELECT COALESCE(SUM(p.amount-COALESCE((SELECT SUM(r.amount) FROM payment_refunds r
@@ -1137,8 +1157,9 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                 raise HTTPException(409, "Refund the excess payment before reducing this appointment price")
             try:
                 t.run("""UPDATE appointments SET customer_id=%s,therapist_id=%s,service_id=%s,start_at=%s,
-                         duration_min=%s,price=%s,notes=%s,updated_at=now() WHERE id=%s""",
-                      (b.customer_id, th["id"], sv["id"], start, minutes, price, b.notes, aid))
+                         duration_min=%s,price=%s,notes=%s,discount=%s,discount_type=%s,discount_value=%s,updated_at=now()
+                         WHERE id=%s""",
+                      (b.customer_id, th["id"], sv["id"], start, minutes, price, b.notes, off, dtype, dval, aid))
             except pgerr.ExclusionViolation:
                 raise HTTPException(409, SLOT_TAKEN)
             # a membership taken at booking follows the edit: the old amount goes back and the new one is taken,

@@ -98,9 +98,15 @@ One booking of one customer with one therapist for one service. Completed appoin
 | `created_at` | timestamp with time zone | no | `now()` | When it was booked. |
 | `updated_at` | timestamp with time zone | no | `now()` | Last reschedule or status change. |
 | `spa_id` | bigint | no |  | The spa of the booking; always that of its customer, therapist and service. |
+| `discount` | numeric(12,2) | no | `0` | Rupees taken off the list price; price is already net of it. |
+| `discount_type` | text | yes |  | How the discount was given: amount (Rs) or percent; NULL = none. |
+| `discount_value` | numeric(12,2) | yes |  | The rupees or the percentage entered. |
 
 **Constraints**
 
+- Check `appointments_discount_check`: `CHECK ((discount >= (0)::numeric))`
+- Check `appointments_discount_type_check`: `CHECK ((discount_type = ANY (ARRAY['amount'::text, 'percent'::text])))`
+- Check `appointments_discount_value_check`: `CHECK ((discount_value >= (0)::numeric))`
 - Check `appointments_duration_min_check`: `CHECK ((duration_min > 0))`
 - Check `appointments_price_check`: `CHECK ((price >= (0)::numeric))`
 - Check `appointments_status_check`: `CHECK ((status = ANY (ARRAY['booked'::text, 'completed'::text, 'cancelled'::text, 'no_show'::text])))`
