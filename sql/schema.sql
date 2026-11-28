@@ -776,6 +776,14 @@ CREATE INDEX IF NOT EXISTS plan_past_usage_plan_idx ON plan_past_usage (plan_id)
 COMMENT ON TABLE plan_past_usage IS 'Sessions taken on a membership before it was entered in the app (no appointment row).';
 COMMENT ON COLUMN plan_past_usage.amount IS 'Hours (or rupees) used in that session, in the plan''s unit.';
 
+-- ======== 030_past_usage_comments.sql ========
+COMMENT ON COLUMN plan_past_usage.id IS 'Row id.';
+COMMENT ON COLUMN plan_past_usage.plan_id IS 'The customer membership the visit was taken on.';
+COMMENT ON COLUMN plan_past_usage.spa_id IS 'The spa it belongs to.';
+COMMENT ON COLUMN plan_past_usage.used_on IS 'Date of the earlier visit.';
+COMMENT ON COLUMN plan_past_usage.note IS 'Service or note typed for that visit.';
+COMMENT ON COLUMN plan_past_usage.created_at IS 'When it was entered in the app.';
+
 -- ======== migration bookkeeping (same table app/migrate.py uses) ========
 CREATE TABLE IF NOT EXISTS schema_migrations(
   version TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now());
@@ -808,5 +816,6 @@ INSERT INTO schema_migrations(version) VALUES
   ('026_wa_templates.sql'),
   ('027_service_name_duration.sql'),
   ('028_appointment_discount.sql'),
-  ('029_past_membership.sql')
+  ('029_past_membership.sql'),
+  ('030_past_usage_comments.sql')
 ON CONFLICT DO NOTHING;

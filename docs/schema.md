@@ -353,13 +353,13 @@ Sessions taken on a membership before it was entered in the app (no appointment 
 
 | Column | Type | Null | Default | Description |
 |---|---|---|---|---|
-| `id` | bigint | no | identity |  |
-| `plan_id` | bigint | no |  |  |
-| `spa_id` | bigint | no |  |  |
-| `used_on` | date | no |  |  |
+| `id` | bigint | no | identity | Row id. |
+| `plan_id` | bigint | no |  | The customer membership the visit was taken on. |
+| `spa_id` | bigint | no |  | The spa it belongs to. |
+| `used_on` | date | no |  | Date of the earlier visit. |
 | `amount` | numeric(12,2) | no |  | Hours (or rupees) used in that session, in the plan's unit. |
-| `note` | text | yes |  |  |
-| `created_at` | timestamp with time zone | no | `now()` |  |
+| `note` | text | yes |  | Service or note typed for that visit. |
+| `created_at` | timestamp with time zone | no | `now()` | When it was entered in the app. |
 
 **Constraints**
 
