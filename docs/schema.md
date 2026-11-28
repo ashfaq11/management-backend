@@ -462,7 +462,7 @@ Price list of treatments. Editing a price affects future bookings only.
 | Column | Type | Null | Default | Description |
 |---|---|---|---|---|
 | `id` | bigint | no | identity | Surrogate key. |
-| `name` | text | no |  | Treatment name; unique ignoring case (services_name_key). |
+| `name` | text | no |  | Treatment name; the same name may repeat with a different duration (services_name_duration_key). |
 | `price` | numeric(12,2) | no |  | List price in INR, copied onto an appointment when it is booked. |
 | `duration_min` | integer | no | `60` | Minutes a booking blocks on the therapist's calendar. |
 | `is_active` | boolean | no | `true` | Inactive services cannot be booked; history keeps pointing at them. |
@@ -478,7 +478,7 @@ Price list of treatments. Editing a price affects future bookings only.
 
 **Indexes**
 
-- `services_name_key`: `CREATE UNIQUE INDEX services_name_key ON services USING btree (spa_id, lower(name))`
+- `services_name_duration_key`: `CREATE UNIQUE INDEX services_name_duration_key ON services USING btree (spa_id, lower(name), duration_min)`
 
 ## sessions
 

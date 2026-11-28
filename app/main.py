@@ -922,7 +922,7 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
             return {"id": db.insert("INSERT INTO services(name,price,duration_min,is_active,spa_id) VALUES(%s,%s,%s,%s,%s)",
                                     (b.name.strip(), b.price, b.duration_min, b.is_active, u["spa"]))}
         except pgerr.UniqueViolation:
-            raise HTTPException(409, "Service already exists")
+            raise HTTPException(409, "A service with this name and duration already exists")
 
     @app.put("/api/services/{sid}")
     def edit_service(sid: int, b: ServiceIn, u=Depends(admin)):
@@ -930,7 +930,7 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
             n = db.run("UPDATE services SET name=%s,price=%s,duration_min=%s,is_active=%s WHERE id=%s AND spa_id=%s",
                        (b.name.strip(), b.price, b.duration_min, b.is_active, sid, u["spa"]))
         except pgerr.UniqueViolation:
-            raise HTTPException(409, "Service already exists")
+            raise HTTPException(409, "A service with this name and duration already exists")
         if not n:
             raise HTTPException(404, "Service not found")
         return {"id": sid}

@@ -744,6 +744,12 @@ COMMENT ON COLUMN plan_redemptions.created_by IS 'Login that made the deduction.
 ALTER TABLE spas ADD COLUMN IF NOT EXISTS wa_templates JSONB NOT NULL DEFAULT '{}'::jsonb;
 COMMENT ON COLUMN spas.wa_templates IS 'WhatsApp message templates set on the Settings page; missing keys use built-in texts.';
 
+-- ======== 027_service_name_duration.sql ========
+-- Same treatment name may come in several lengths (Swedish 60 / Swedish 90); only an exact repeat is refused.
+DROP INDEX IF EXISTS services_name_key;
+CREATE UNIQUE INDEX IF NOT EXISTS services_name_duration_key ON services (spa_id, lower(name), duration_min);
+COMMENT ON COLUMN services.name IS 'Treatment name; the same name may repeat with a different duration (services_name_duration_key).';
+
 -- ======== migration bookkeeping (same table app/migrate.py uses) ========
 CREATE TABLE IF NOT EXISTS schema_migrations(
   version TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now());
@@ -773,5 +779,6 @@ INSERT INTO schema_migrations(version) VALUES
   ('023_spa_profile.sql'),
   ('024_last_login.sql'),
   ('025_partial_redemption.sql'),
-  ('026_wa_templates.sql')
+  ('026_wa_templates.sql'),
+  ('027_service_name_duration.sql')
 ON CONFLICT DO NOTHING;
