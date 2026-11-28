@@ -1476,6 +1476,15 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
         return Response(payroll.settlement_pdf(r, lines, u["spa_name"]), media_type="application/pdf",
                         headers={"Content-Disposition": f'attachment; filename="{name}.pdf"'})
 
+    @app.get("/api/appointments/{aid}/receipt")
+    def appointment_receipt(aid: int, u=Depends(member)):
+        """Receipt of a visit: its latest payment."""
+        p = db.one("SELECT id FROM payments WHERE appointment_id=%s AND spa_id=%s ORDER BY received_at DESC, id DESC LIMIT 1",
+                   (aid, u["spa"]))
+        if not p:
+            raise HTTPException(404, "No payment recorded for this visit yet")
+        return payment_receipt(p["id"], u)
+
     @app.get("/api/payments/{pid}/receipt")
     def payment_receipt(pid: int, u=Depends(member)):
         p = db.one("""SELECT p.*, c.name AS customer, c.phone, a.start_at, a.duration_min, s.name AS service,
