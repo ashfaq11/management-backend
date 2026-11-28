@@ -27,6 +27,8 @@ erDiagram
   users ||--o{ payments : has
   spas ||--o{ payments : has
   spas ||--o{ plan_packages : has
+  customer_plans ||--o{ plan_past_usage : has
+  spas ||--o{ plan_past_usage : has
   appointments ||--o{ plan_redemptions : has
   customer_plans ||--o{ plan_redemptions : has
   spas ||--o{ plan_redemptions : has
@@ -64,6 +66,7 @@ erDiagram
 | [`payment_refunds`](#payment_refunds) | Immutable partial or full refunds against recorded appointment payments. |
 | [`payments`](#payments) | Amounts collected from customers against appointments; multiple partial payments are allowed. |
 | [`plan_packages`](#plan_packages) | Plans a spa sells at a fixed price; staff assign them to customers. |
+| [`plan_past_usage`](#plan_past_usage) | Sessions taken on a membership before it was entered in the app (no appointment row). |
 | [`plan_redemptions`](#plan_redemptions) | Auditable deductions from prepaid customer plans for completed appointments; reversal restores the balance. |
 | [`plan_topups`](#plan_topups) | Amounts added to an existing prepaid plan after it was sold. |
 | [`platform_settings`](#platform_settings) | One row of settings for the whole platform, edited by the superadmin. |
@@ -175,6 +178,7 @@ Prepaid package owned by one customer in one spa. A balance is measured in hours
 | `paid_at` | timestamp with time zone | yes |  | When the plan cost was received; NULL = payment pending. Plan sales count on this date. |
 | `package_id` | bigint | yes |  | Package the plan was assigned from; NULL = custom plan made by an admin. |
 | `payment_method` | text | yes |  | How the plan cost was paid (cash, upi, card, bank_transfer, other); NULL while pending. |
+| `imported` | boolean | no | `false` | Entered from old records (bought before using the app); created_at is the purchase date. |
 
 **Constraints**
 
@@ -342,6 +346,31 @@ Plans a spa sells at a fixed price; staff assign them to customers.
 **Indexes**
 
 - `plan_packages_spa_name_key`: `CREATE UNIQUE INDEX plan_packages_spa_name_key ON plan_packages USING btree (spa_id, lower(name))`
+
+## plan_past_usage
+
+Sessions taken on a membership before it was entered in the app (no appointment row).
+
+| Column | Type | Null | Default | Description |
+|---|---|---|---|---|
+| `id` | bigint | no | identity |  |
+| `plan_id` | bigint | no |  |  |
+| `spa_id` | bigint | no |  |  |
+| `used_on` | date | no |  |  |
+| `amount` | numeric(12,2) | no |  | Hours (or rupees) used in that session, in the plan's unit. |
+| `note` | text | yes |  |  |
+| `created_at` | timestamp with time zone | no | `now()` |  |
+
+**Constraints**
+
+- Check `plan_past_usage_amount_check`: `CHECK ((amount > (0)::numeric))`
+- Foreign key `plan_past_usage_plan_id_fkey`: `FOREIGN KEY (plan_id) REFERENCES customer_plans(id) ON DELETE CASCADE`
+- Foreign key `plan_past_usage_spa_id_fkey`: `FOREIGN KEY (spa_id) REFERENCES spas(id)`
+- Primary key `plan_past_usage_pkey`: `PRIMARY KEY (id)`
+
+**Indexes**
+
+- `plan_past_usage_plan_idx`: `CREATE INDEX plan_past_usage_plan_idx ON plan_past_usage USING btree (plan_id)`
 
 ## plan_redemptions
 

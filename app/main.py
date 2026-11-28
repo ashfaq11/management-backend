@@ -172,6 +172,26 @@ def apply_discount(base, b: "AppointmentIn"):
     return base, 0, None, None
 
 
+class PastSession(BaseModel):
+    used_on: dt.date
+    amount: float = Field(gt=0, le=100000)
+    note: Optional[str] = Field(default=None, max_length=200)
+
+
+class PastPlanIn(BaseModel):
+    """A membership bought before the app: what was bought, when, and the sessions already taken."""
+    package_id: Optional[int] = None
+    name: Optional[str] = Field(default=None, max_length=120)
+    plan_type: Optional[Literal["hours", "rupees"]] = None
+    purchased_amount: Optional[float] = Field(default=None, gt=0, le=100000)
+    purchased_on: dt.date
+    expires_on: Optional[dt.date] = None
+    price_paid: Optional[float] = Field(default=None, ge=0)
+    payment_method: Optional[Literal["cash", "upi", "card", "bank_transfer", "other"]] = None  # None = pending
+    sessions: list[PastSession] = []
+    used_before: float = Field(default=0, ge=0)  # lump of usage with no dates
+
+
 class StatusIn(BaseModel):
     status: Status
     plan_type: Optional[Literal["hours", "rupees"]] = None
@@ -196,6 +216,7 @@ class CustomerPlanUpdate(BaseModel):
     expires_on: Optional[dt.date] = None
     notes: Optional[str] = Field(default=None, max_length=500)
     balance: Optional[float] = Field(default=None, ge=0, le=100000)  # admin correction of what is left
+    purchased_on: Optional[dt.date] = None  # correct the purchase date (old records)
 
 
 def paid_for(plan_type: str, amount: float, price_paid: Optional[float]) -> float:
@@ -804,6 +825,61 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                WHERE p.customer_id=%s AND p.spa_id=%s ORDER BY p.received_at DESC, p.id DESC""", (cid, u["spa"]))
         return c
 
+    @app.post("/api/customers/{cid}/plans/import", status_code=201)
+    def import_plan(cid: int, b: PastPlanIn, u=Depends(admin)):
+        with db.tx() as t:
+            if not t.one("SELECT 1 FROM customers WHERE id=%s AND spa_id=%s", (cid, u["spa"])):
+                raise HTTPException(404, "Customer not found")
+            name, ptype, total, price, exp = b.name, b.plan_type, b.purchased_amount, b.price_paid, b.expires_on
+            if b.package_id:
+                k = t.one("SELECT * FROM plan_packages WHERE id=%s AND spa_id=%s", (b.package_id, u["spa"]))
+                if not k:
+                    raise HTTPException(404, "Membership plan not found")
+                name, ptype = name or k["name"], ptype or k["plan_type"]
+                total = total or float(k["amount"])
+                price = k["price"] if price is None else price
+                if exp is None and k["validity_days"]:
+                    exp = b.purchased_on + dt.timedelta(days=int(k["validity_days"]))
+            if not (name and ptype and total):
+                raise HTTPException(422, "Pick a membership plan, or give its name, type and amount")
+            if b.purchased_on > dt.date.today():
+                raise HTTPException(422, "The purchase date cannot be in the future")
+            used = round(b.used_before + sum(x.amount for x in b.sessions), 2)
+            if used > total + 0.001:
+                raise HTTPException(422, f"Sessions taken ({used}) are more than the membership ({total})")
+            pid = t.insert("""INSERT INTO customer_plans(customer_id,spa_id,name,plan_type,purchased_amount,balance,expires_on,
+                                  notes,created_at,price_paid,paid_at,payment_method,package_id,imported)
+                              VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,true)""",
+                           (cid, u["spa"], name.strip(), ptype, total, round(total - used, 2), exp, "Entered from old records",
+                            b.purchased_on, price, b.purchased_on if b.payment_method else None, b.payment_method,
+                            b.package_id))
+            if b.used_before:
+                t.run("INSERT INTO plan_past_usage(plan_id,spa_id,used_on,amount,note) VALUES(%s,%s,%s,%s,%s)",
+                      (pid, u["spa"], b.purchased_on, b.used_before, "Used before entry (no dates)"))
+            for x in b.sessions:
+                t.run("INSERT INTO plan_past_usage(plan_id,spa_id,used_on,amount,note) VALUES(%s,%s,%s,%s,%s)",
+                      (pid, u["spa"], x.used_on, x.amount, (x.note or "").strip() or None))
+            return {"id": pid, "balance": round(total - used, 2)}
+
+    @app.post("/api/customers/{cid}/plans/{pid}/past-sessions", status_code=201)
+    def add_past_sessions(cid: int, pid: int, b: list[PastSession], u=Depends(admin)):
+        """Earlier visits on an existing membership (taken before the app): each one lowers the balance."""
+        with db.tx() as t:
+            p = t.one("SELECT * FROM customer_plans WHERE id=%s AND customer_id=%s AND spa_id=%s FOR UPDATE",
+                      (pid, cid, u["spa"]))
+            if not p:
+                raise HTTPException(404, "Membership not found")
+            used = round(sum(x.amount for x in b), 2)
+            if used > float(p["balance"]) + 0.001:
+                raise HTTPException(422, f"Only {float(p['balance'])} left on this membership; these sessions use {used}")
+            for x in b:
+                if x.used_on > dt.date.today():
+                    raise HTTPException(422, "A session date cannot be in the future")
+                t.run("INSERT INTO plan_past_usage(plan_id,spa_id,used_on,amount,note) VALUES(%s,%s,%s,%s,%s)",
+                      (pid, u["spa"], x.used_on, x.amount, (x.note or "").strip() or None))
+            t.run("UPDATE customer_plans SET balance=balance-%s WHERE id=%s", (used, pid))
+            return {"balance": round(float(p["balance"]) - used, 2)}
+
     @app.get("/api/customers/{cid}/plan-history")
     def plan_history(cid: int, u=Depends(member)):
         """Every membership deduction for a customer, newest first."""
@@ -812,7 +888,13 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                          FROM plan_redemptions r JOIN customer_plans p ON p.id=r.plan_id
                          JOIN appointments a ON a.id=r.appointment_id JOIN services s ON s.id=a.service_id
                          LEFT JOIN users us ON us.id=r.created_by
-                         WHERE p.customer_id=%s AND r.spa_id=%s ORDER BY r.created_at DESC, r.id DESC""", (cid, u["spa"]))
+                         WHERE p.customer_id=%s AND r.spa_id=%s
+                         UNION ALL
+                         SELECT -x.id, x.used_on::timestamptz, p.name, COALESCE(x.note, 'Earlier session'), x.used_on::timestamp,
+                                x.amount, p.plan_type, NULL, NULL, 'old records'
+                         FROM plan_past_usage x JOIN customer_plans p ON p.id=x.plan_id
+                         WHERE p.customer_id=%s AND x.spa_id=%s
+                         ORDER BY 2 DESC, 1 DESC""", (cid, u["spa"], cid, u["spa"]))
 
     @app.put("/api/customers/{cid}")
     def edit_customer(cid: int, b: CustomerIn, u=Depends(member)):
@@ -1421,11 +1503,14 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
     @app.put("/api/customers/{cid}/plans/{pid}")
     def edit_customer_plan(cid: int, pid: int, b: CustomerPlanUpdate, u=Depends(admin)):
         """Rename a plan, change or clear its expiry, edit notes. Amounts change only through a top-up."""
+        if b.purchased_on and b.purchased_on > dt.date.today():
+            raise HTTPException(422, "The purchase date cannot be in the future")
         if not db.run("""UPDATE customer_plans SET name=%s, expires_on=%s, notes=%s, balance=COALESCE(%s, balance),
-                                purchased_amount=GREATEST(purchased_amount, COALESCE(%s, 0))
+                                purchased_amount=GREATEST(purchased_amount, COALESCE(%s, 0)),
+                                created_at=COALESCE(%s::date::timestamptz, created_at)
                          WHERE id=%s AND customer_id=%s AND spa_id=%s""",
                       (b.name.strip(), b.expires_on, (b.notes or "").strip() or None, b.balance, b.balance,
-                       pid, cid, u["spa"])):
+                       b.purchased_on, pid, cid, u["spa"])):
             raise HTTPException(404, "Plan not found")
         return {"id": pid}
 
