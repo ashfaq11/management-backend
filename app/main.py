@@ -156,6 +156,7 @@ class AppointmentIn(BaseModel):
     duration_min: Optional[int] = Field(default=None, gt=0, le=720)  # override the service's length
     plan_type: Optional[Literal["hours", "rupees"]] = None  # pay from a plan: deducted at booking
     deduct_amount: Optional[float] = Field(default=None, gt=0, le=1000)
+    plan_id: Optional[int] = None  # the membership to deduct from (with plan_type)
     discount_type: Optional[Literal["amount", "percent", "none"]] = None  # None on edit = keep as it was
     discount_value: Optional[float] = Field(default=None, ge=0, le=1000000)
 
@@ -197,6 +198,7 @@ class StatusIn(BaseModel):
     plan_type: Optional[Literal["hours", "rupees"]] = None
     deduct_amount: Optional[float] = Field(default=None, gt=0, le=1000)  # override hours (or rupees) taken from the plan
     partial: bool = False  # balance short: take what is left, the rest is collected as a payment
+    plan_id: Optional[int] = None  # deduct from this membership (else the oldest one with enough balance)
     keep_plan: bool = False  # cancel / no-show without returning the deduction
 
 
@@ -1210,7 +1212,7 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
             deduction = None
             if b.plan_type:
                 a = t.one("SELECT * FROM appointments WHERE id=%s", (aid,))
-                deduction = deduct_plan(t, a, b.plan_type, b.deduct_amount, u["spa"], True, by=u["id"])
+                deduction = deduct_plan(t, a, b.plan_type, b.deduct_amount, u["spa"], True, by=u["id"], plan_id=b.plan_id)
             return {"id": aid, "plan_deduction": deduction}
 
     @app.put("/api/appointments/{aid}")
@@ -1256,11 +1258,11 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                     reverse_plan(t, aid, u["spa"])
                     fresh = t.one("SELECT * FROM appointments WHERE id=%s", (aid,))
                     deduct_plan(t, fresh, r["unit"], None if changed_customer or round(float(r["amount"]), 2) == auto else float(r["amount"]),
-                                u["spa"], r["at_booking"])
+                                u["spa"], r["at_booking"], plan_id=None if changed_customer else r["plan_id"])
         return {"id": aid}
 
     def deduct_plan(t, a: dict, plan_type: str, deduct_amount, spa: int, at_booking: bool = False,
-                    partial: bool = False, by=None) -> dict:
+                    partial: bool = False, by=None, plan_id=None) -> dict:
         """Take the visit's hours (or rupees) from the customer's oldest active plan with enough balance."""
         already_paid = t.one("""SELECT 1 FROM payments p WHERE p.appointment_id=%s AND p.spa_id=%s
                                  AND p.amount > COALESCE((SELECT SUM(r.amount) FROM payment_refunds r
@@ -1271,11 +1273,31 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
         amount = round(a["duration_min"] / 60.0, 2) if plan_type == "hours" else round(float(a["price"]), 2)
         if deduct_amount is not None:
             amount = round(deduct_amount, 2)
-        plan = t.one("""SELECT * FROM customer_plans
-                        WHERE customer_id=%s AND spa_id=%s AND plan_type=%s AND balance >= %s
-                          AND (expires_on IS NULL OR expires_on >= CURRENT_DATE)
-                        ORDER BY created_at, id LIMIT 1 FOR UPDATE""", (a["customer_id"], spa, plan_type, amount))
         covered = None
+        if plan_id:  # the membership staff picked
+            plan = t.one("SELECT * FROM customer_plans WHERE id=%s AND customer_id=%s AND spa_id=%s FOR UPDATE",
+                         (plan_id, a["customer_id"], spa))
+            if not plan:
+                raise HTTPException(404, "That membership does not belong to this customer")
+            if plan["expires_on"] and dt.date.fromisoformat(str(plan["expires_on"])[:10]) < dt.date.today():
+                raise HTTPException(409, f"{plan['name']} expired on {plan['expires_on']}")
+            if plan["plan_type"] != plan_type:
+                plan_type = plan["plan_type"]
+                amount = round(a["duration_min"] / 60.0, 2) if plan_type == "hours" else round(float(a["price"]), 2)
+                if deduct_amount is not None and plan_type == "hours":
+                    amount = round(deduct_amount, 2)
+            bal = float(plan["balance"])
+            if bal < amount:
+                if not partial or bal <= 0:
+                    raise HTTPException(409, f"Only {bal:g} {'hrs' if plan_type == 'hours' else 'Rs'} left on {plan['name']}"
+                                             f" (needs {amount:g}); use what is left and collect the rest")
+                covered = round(float(a["price"]) * bal / amount, 2) if amount else 0
+                amount = round(bal, 2)
+        else:
+            plan = t.one("""SELECT * FROM customer_plans
+                            WHERE customer_id=%s AND spa_id=%s AND plan_type=%s AND balance >= %s
+                              AND (expires_on IS NULL OR expires_on >= CURRENT_DATE)
+                            ORDER BY created_at, id LIMIT 1 FOR UPDATE""", (a["customer_id"], spa, plan_type, amount))
         if not plan and partial:
             plan = t.one("""SELECT * FROM customer_plans
                             WHERE customer_id=%s AND spa_id=%s AND plan_type=%s AND balance > 0
@@ -1322,7 +1344,7 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
             if not b.plan_type:
                 raise HTTPException(422, "Choose hours or rupees")
             reverse_plan(t, aid, u["spa"])  # changing the amount: put back the old deduction first
-            return {"id": aid, "plan_deduction": deduct_plan(t, a, b.plan_type, b.deduct_amount, u["spa"], a["status"] == "booked", b.partial, u["id"])}
+            return {"id": aid, "plan_deduction": deduct_plan(t, a, b.plan_type, b.deduct_amount, u["spa"], a["status"] == "booked", b.partial, u["id"], b.plan_id)}
 
     @app.patch("/api/appointments/{aid}/status")
     def set_status(aid: int, b: StatusIn, u=Depends(member)):
@@ -1348,7 +1370,7 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                     t.run("""UPDATE plan_redemptions SET reversed_at=now() WHERE appointment_id=%s AND spa_id=%s
                              AND reversed_at IS NULL AND NOT at_booking""", (aid, u["spa"]))
                 elif b.status == "completed" and b.plan_type and not held:
-                    deduction = deduct_plan(t, a, b.plan_type, b.deduct_amount, u["spa"], False, b.partial, u["id"])
+                    deduction = deduct_plan(t, a, b.plan_type, b.deduct_amount, u["spa"], False, b.partial, u["id"], b.plan_id)
                 t.run("UPDATE appointments SET status=%s, updated_at=now() WHERE id=%s", (b.status, aid))
         except pgerr.ExclusionViolation:
             raise HTTPException(409, SLOT_TAKEN)
