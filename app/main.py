@@ -1636,6 +1636,24 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
         return Response(payroll.receipt_pdf(p, refunds, p["spa_name"]), media_type="application/pdf",
                         headers={"Content-Disposition": f'attachment; filename="{name}.pdf"'})
 
+    @app.get("/api/customers/{cid}/plans/{pid}/receipt")
+    def customer_plan_receipt(cid: int, pid: int, u=Depends(member)):
+        """Receipt for a paid membership-plan purchase; scoped to the signed-in spa and customer."""
+        p = db.one("""SELECT cp.*, c.name AS customer, c.phone, sp.name AS spa_name,
+                             sp.logo_data_url, sp.address AS spa_address, sp.gstin
+                      FROM customer_plans cp
+                      JOIN customers c ON c.id=cp.customer_id AND c.spa_id=cp.spa_id
+                      JOIN spas sp ON sp.id=cp.spa_id
+                      WHERE cp.id=%s AND cp.customer_id=%s AND cp.spa_id=%s""",
+                   (pid, cid, u["spa"]))
+        if not p:
+            raise HTTPException(404, "Membership plan not found")
+        if not p.get("paid_at"):
+            raise HTTPException(409, "A receipt is available after the plan payment is recorded")
+        name = payroll.file_name(p["spa_name"], "Plan-Receipt", f"MEM-{pid:06d}")
+        return Response(payroll.plan_receipt_pdf(p, p["spa_name"]), media_type="application/pdf",
+                        headers={"Content-Disposition": f'attachment; filename="{name}.pdf"'})
+
     @app.post("/api/customers/{cid}/plans", status_code=201)
     def add_customer_plan(cid: int, b: CustomerPlanIn, u=Depends(admin)):
         raise HTTPException(403, "Custom plans are switched off. Assign a membership plan from the list.")
