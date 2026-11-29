@@ -56,6 +56,45 @@ class PaymentIn(BaseModel):
     note: Optional[str] = Field(default=None, max_length=500)
 
 
+class ProductIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    sku: Optional[str] = Field(default=None, max_length=60)
+    category: Optional[str] = Field(default=None, max_length=80)
+    price: Decimal = Field(ge=0, max_digits=12, decimal_places=2)
+    cost_price: Decimal = Field(default=Decimal("0"), ge=0, max_digits=12, decimal_places=2)
+    stock_qty: Decimal = Field(default=Decimal("0"), ge=0, max_digits=12, decimal_places=3)
+    low_stock_qty: Decimal = Field(default=Decimal("0"), ge=0, max_digits=12, decimal_places=3)
+    is_active: bool = True
+
+
+class ProductStockIn(BaseModel):
+    quantity_delta: Decimal = Field(max_digits=12, decimal_places=3)
+    reason: str = Field(min_length=2, max_length=200)
+
+
+class PosProductLine(BaseModel):
+    product_id: int
+    quantity: Decimal = Field(gt=0, le=10000, max_digits=12, decimal_places=3)
+
+
+class PosPackageLine(BaseModel):
+    package_id: int
+    quantity: int = Field(default=1, ge=1, le=10)
+
+
+class PosCheckoutIn(BaseModel):
+    customer_id: Optional[int] = None
+    appointment_id: Optional[int] = None
+    products: list[PosProductLine] = Field(default_factory=list, max_length=50)
+    packages: list[PosPackageLine] = Field(default_factory=list, max_length=20)
+    discount_type: Literal["none", "amount", "percent"] = "none"
+    discount_value: Decimal = Field(default=Decimal("0"), ge=0, max_digits=12, decimal_places=2)
+    tax_rate: Decimal = Field(default=Decimal("0"), ge=0, le=28, max_digits=5, decimal_places=2)
+    tip_amount: Decimal = Field(default=Decimal("0"), ge=0, max_digits=12, decimal_places=2)
+    payments: list[PaymentIn] = Field(default_factory=list, max_length=10)
+    notes: Optional[str] = Field(default=None, max_length=500)
+
+
 class RefundIn(BaseModel):
     amount: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
     reason: Optional[str] = Field(default=None, max_length=500)
@@ -853,12 +892,13 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                FROM customer_plans p WHERE p.customer_id=%s AND p.spa_id=%s
                ORDER BY p.created_at DESC, p.id DESC""", (cid, u["spa"]))
         c["payments"] = db.all(
-            """SELECT p.id, p.appointment_id, p.amount, p.method, p.reference, p.note, p.received_at,
-                      COALESCE(r.amount,0) AS refunded_amount, p.amount-COALESCE(r.amount,0) AS net_amount
-               FROM payments p LEFT JOIN LATERAL (
-                   SELECT SUM(amount) AS amount FROM payment_refunds WHERE payment_id=p.id AND spa_id=p.spa_id
-               ) r ON TRUE
-               WHERE p.customer_id=%s AND p.spa_id=%s ORDER BY p.received_at DESC, p.id DESC""", (cid, u["spa"]))
+             """SELECT p.id, p.appointment_id, p.pos_sale_id, ps.invoice_number, p.amount, p.method, p.reference, p.note, p.received_at,
+                       COALESCE(r.amount,0) AS refunded_amount, p.amount-COALESCE(r.amount,0) AS net_amount
+                FROM payments p LEFT JOIN pos_sales ps ON ps.id=p.pos_sale_id AND ps.spa_id=p.spa_id
+                LEFT JOIN LATERAL (
+                    SELECT SUM(amount) AS amount FROM payment_refunds WHERE payment_id=p.id AND spa_id=p.spa_id
+                ) r ON TRUE
+                WHERE p.customer_id=%s AND p.spa_id=%s ORDER BY p.received_at DESC, p.id DESC""", (cid, u["spa"]))
         # money paid for memberships (bought / old records) -- shown with the visit payments
         c["plan_payments"] = db.all(
             """SELECT id, name, plan_type, purchased_amount, price_paid, payment_method, paid_at, created_at,
