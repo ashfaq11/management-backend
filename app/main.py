@@ -859,9 +859,17 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                WHERE p.customer_id=%s AND p.spa_id=%s ORDER BY p.received_at DESC, p.id DESC""", (cid, u["spa"]))
         # money paid for memberships (bought / old records) -- shown with the visit payments
         c["plan_payments"] = db.all(
-            """SELECT id, name, plan_type, purchased_amount, price_paid, payment_method, paid_at, created_at, imported
+            """SELECT id, name, plan_type, purchased_amount, price_paid, payment_method, paid_at, created_at,
+                      imported, 'plan' AS receipt_kind, NULL::text AS note
                FROM customer_plans WHERE customer_id=%s AND spa_id=%s AND COALESCE(price_paid,0) > 0
-               ORDER BY COALESCE(paid_at, created_at) DESC, id DESC""", (cid, u["spa"]))
+               UNION ALL
+               SELECT x.id, 'Top-up · ' || p.name AS name, p.plan_type, x.amount AS purchased_amount,
+                      x.price_paid, x.payment_method, x.paid_at, x.created_at, false AS imported,
+                      'topup' AS receipt_kind, x.note
+               FROM plan_topups x JOIN customer_plans p ON p.id=x.plan_id AND p.spa_id=x.spa_id
+               WHERE p.customer_id=%s AND x.spa_id=%s AND COALESCE(x.price_paid,0) > 0
+               ORDER BY COALESCE(paid_at, created_at) DESC, id DESC""",
+            (cid, u["spa"], cid, u["spa"]))
         return c
 
     def record_past_visit(t, cid: int, pid: int, unit: str, x: "PastSession", u):
@@ -1654,6 +1662,30 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
         return Response(payroll.plan_receipt_pdf(p, p["spa_name"]), media_type="application/pdf",
                         headers={"Content-Disposition": f'attachment; filename="{name}.pdf"'})
 
+    @app.get("/api/customers/{cid}/plans/{pid}/topups/{tid}/receipt")
+    def customer_plan_topup_receipt(cid: int, pid: int, tid: int, u=Depends(member)):
+        """Receipt for one paid membership top-up, not the plan's cumulative balance."""
+        p = db.one("""SELECT x.id, x.amount, x.price_paid, x.payment_method, x.paid_at, x.created_at, x.note,
+                             cp.name, cp.plan_type, c.name AS customer, c.phone,
+                             sp.name AS spa_name, sp.logo_data_url, sp.address AS spa_address, sp.gstin
+                      FROM plan_topups x
+                      JOIN customer_plans cp ON cp.id=x.plan_id AND cp.spa_id=x.spa_id
+                      JOIN customers c ON c.id=cp.customer_id AND c.spa_id=cp.spa_id
+                      JOIN spas sp ON sp.id=x.spa_id
+                      WHERE x.id=%s AND x.plan_id=%s AND cp.customer_id=%s AND x.spa_id=%s""",
+                   (tid, pid, cid, u["spa"]))
+        if not p:
+            raise HTTPException(404, "Membership top-up not found")
+        if not p.get("paid_at"):
+            raise HTTPException(409, "A receipt is available after the top-up payment is recorded")
+        p["receipt_kind"] = "topup"
+        p["receipt_title"] = "MEMBERSHIP TOP-UP<br/>RECEIPT"
+        p["receipt_number"] = f"TOP-{tid:06d}"
+        p["balance"] = p["amount"]
+        name = payroll.file_name(p["spa_name"], "Top-up-Receipt", f"TOP-{tid:06d}")
+        return Response(payroll.plan_receipt_pdf(p, p["spa_name"]), media_type="application/pdf",
+                        headers={"Content-Disposition": f'attachment; filename="{name}.pdf"'})
+
     @app.post("/api/customers/{cid}/plans", status_code=201)
     def add_customer_plan(cid: int, b: CustomerPlanIn, u=Depends(admin)):
         raise HTTPException(403, "Custom plans are switched off. Assign a membership plan from the list.")
@@ -1760,11 +1792,11 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                 raise HTTPException(404, "Plan not found")
             t.run("UPDATE customer_plans SET purchased_amount=purchased_amount+%s, balance=balance+%s WHERE id=%s",
                   (b.amount, b.amount, pid))
-            t.insert("""INSERT INTO plan_topups(plan_id,spa_id,amount,note,created_by,price_paid,paid_at,payment_method)
-                        VALUES(%s,%s,%s,%s,%s,%s,CASE WHEN %s THEN now() END,%s)""",
-                     (pid, u["spa"], b.amount, (b.note or "").strip() or None, u["id"],
-                      paid_for(p["plan_type"], b.amount, b.price_paid), b.paid, need_method(b.paid, b.payment_method)))
-        return {"id": pid, "balance": round(float(p["balance"]) + b.amount, 2),
+            topup_id = t.insert("""INSERT INTO plan_topups(plan_id,spa_id,amount,note,created_by,price_paid,paid_at,payment_method)
+                                  VALUES(%s,%s,%s,%s,%s,%s,CASE WHEN %s THEN now() END,%s)""",
+                               (pid, u["spa"], b.amount, (b.note or "").strip() or None, u["id"],
+                                paid_for(p["plan_type"], b.amount, b.price_paid), b.paid, need_method(b.paid, b.payment_method)))
+        return {"id": pid, "topup_id": topup_id, "balance": round(float(p["balance"]) + b.amount, 2),
                 "purchased_amount": round(float(p["purchased_amount"]) + b.amount, 2)}
 
     # ---- onboarding: customer (+ optional first booking) in ONE transaction ----
