@@ -520,8 +520,16 @@ class TestPOS(Base):
         invoice_pdf = self.c.get(f"/api/pos/sales/{invoice['id']}/invoice", headers=self.h)
         self.assertEqual(invoice_pdf.status_code, 200)
         self.assertTrue(invoice_pdf.content.startswith(b"%PDF"))
+        payment_receipt = self.c.get(f"/api/payments/{invoice['payment_ids'][0]}/receipt", headers=self.h)
+        self.assertEqual(payment_receipt.status_code, 200)
+        self.assertTrue(payment_receipt.content.startswith(b"%PDF"))
         self.assertEqual(self.c.get(f"/api/pos/sales?received_on={spa_today()}", headers=self.h).json()[0]["invoice_number"],
                          invoice["invoice_number"])
+        self.assertEqual(self.c.get(f"/api/pos/appointments?customer_id={customer}", headers=self.h).json(), [])
+        activity = self.c.get(f"/api/payments?received_on={spa_today()}", headers=self.h).json()
+        self.assertTrue(any(x["invoice_number"] == invoice["invoice_number"] for x in activity))
+        refreshed_customer = self.c.get(f"/api/customers/{customer}", headers=self.h).json()
+        self.assertTrue(any(x["invoice_number"] == invoice["invoice_number"] for x in refreshed_customer["payments"]))
         settlement = self.c.get(f"/api/payments/settlement?received_on={spa_today()}", headers=self.h).json()
         self.assertEqual(settlement["gross"], 3691.0)
 
