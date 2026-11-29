@@ -159,6 +159,14 @@ class AppointmentIn(BaseModel):
     plan_id: Optional[int] = None  # the membership to deduct from (with plan_type)
     discount_type: Optional[Literal["amount", "percent", "none"]] = None  # None on edit = keep as it was
     discount_value: Optional[float] = Field(default=None, ge=0, le=1000000)
+    # Create-only fields let appointment, package sale, redemption, completion and collection commit atomically.
+    sell_package_id: Optional[int] = None
+    sell_package_paid: bool = True
+    sell_package_method: Optional[Literal["cash", "upi", "card", "bank_transfer", "other"]] = None
+    use_sold_package: bool = False
+    complete_now: bool = False
+    collect_amount: Optional[Decimal] = Field(default=None, gt=0, max_digits=12, decimal_places=2)
+    collect_method: Optional[Literal["cash", "upi", "card", "bank_transfer", "other"]] = None
 
 
 def apply_discount(base, b: "AppointmentIn"):
@@ -171,6 +179,17 @@ def apply_discount(base, b: "AppointmentIn"):
         off = round(min(base, base * v / 100 if b.discount_type == "percent" else v), 2)
         return round(base - off, 2), off, b.discount_type, v
     return base, 0, None, None
+
+
+class CustomerPastVisitIn(BaseModel):
+    """A general historical service visit entered from a customer's Past History."""
+    on_date: dt.date
+    time: dt.time = dt.time(10, 0)
+    therapist_id: int
+    service_id: int
+    duration_min: Optional[int] = Field(default=None, gt=0, le=720)
+    price: Optional[Decimal] = Field(default=None, ge=0, max_digits=12, decimal_places=2)
+    notes: Optional[str] = Field(default=None, max_length=500)
 
 
 class PastSession(BaseModel):
@@ -874,6 +893,37 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
         t.insert("""INSERT INTO plan_redemptions(plan_id,appointment_id,spa_id,amount,unit,at_booking,created_by)
                     VALUES(%s,%s,%s,%s,%s,false,%s)""", (pid, aid, u["spa"], x.amount, unit, u["id"]))
 
+    @app.post("/api/customers/{cid}/past-visits", status_code=201)
+    def add_customer_past_visits(cid: int, visits: list[CustomerPastVisitIn], u=Depends(admin)):
+        """Add multiple general completed visits to customer history in one transaction; no membership is changed."""
+        if not visits:
+            raise HTTPException(422, "Add at least one past visit")
+        if len(visits) > 100:
+            raise HTTPException(422, "Add at most 100 past visits at a time")
+        ids: list[int] = []
+        try:
+            with db.tx() as t:
+                if not t.one("SELECT 1 FROM customers WHERE id=%s AND spa_id=%s FOR UPDATE", (cid, u["spa"])):
+                    raise HTTPException(404, "Customer not found")
+                for x in visits:
+                    if x.on_date > dt.date.today():
+                        raise HTTPException(422, "A past visit cannot be dated in the future")
+                    th = t.one("SELECT id FROM therapists WHERE id=%s AND spa_id=%s", (x.therapist_id, u["spa"]))
+                    sv = t.one("SELECT * FROM services WHERE id=%s AND spa_id=%s", (x.service_id, u["spa"]))
+                    if not th or not sv:
+                        raise HTTPException(404, "Therapist or service not found for this spa")
+                    start = dt.datetime.combine(x.on_date, x.time)
+                    minutes = x.duration_min or int(sv["duration_min"])
+                    price = sv["price"] if x.price is None else x.price
+                    note = (x.notes or "").strip() or "Past visit"
+                    ids.append(t.insert(
+                        """INSERT INTO appointments(customer_id,therapist_id,service_id,start_at,duration_min,price,notes,spa_id,status)
+                           VALUES(%s,%s,%s,%s,%s,%s,%s,%s,'completed')""",
+                        (cid, th["id"], sv["id"], start, minutes, price, note, u["spa"])))
+        except pgerr.ExclusionViolation:
+            raise HTTPException(409, "One of these past visits overlaps another appointment for the therapist. No visits were saved.")
+        return {"created": len(ids), "appointment_ids": ids}
+
     @app.post("/api/customers/{cid}/plans/import", status_code=201)
     def import_plan(cid: int, b: PastPlanIn, u=Depends(admin)):
         with db.tx() as t:
@@ -1252,13 +1302,51 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
 
     @app.post("/api/appointments", status_code=201)
     def add_appointment(b: AppointmentIn, u=Depends(member)):
-        with db.tx() as t:
-            aid = insert_appointment(t, b, u["spa"])
-            deduction = None
-            if b.plan_type:
+        if b.use_sold_package and not b.sell_package_id:
+            raise HTTPException(422, "Choose a membership package before using it for this appointment")
+        if b.sell_package_id and (b.plan_type or b.plan_id):
+            raise HTTPException(422, "Sell a new package or deduct an existing membership, not both")
+        if b.collect_amount is not None and not b.complete_now:
+            raise HTTPException(422, "A payment can only be collected when completing the appointment")
+        if (b.collect_amount is None) != (b.collect_method is None):
+            raise HTTPException(422, "Choose both the amount and payment method, or neither")
+        if b.use_sold_package and not b.complete_now and b.collect_amount is not None:
+            raise HTTPException(422, "A membership-covered appointment cannot collect a separate amount here")
+        try:
+            with db.tx() as t:
+                aid = insert_appointment(t, b, u["spa"])
                 a = t.one("SELECT * FROM appointments WHERE id=%s", (aid,))
-                deduction = deduct_plan(t, a, b.plan_type, b.deduct_amount, u["spa"], True, by=u["id"], plan_id=b.plan_id)
-            return {"id": aid, "plan_deduction": deduction}
+                deduction = None
+                package_id = None
+                if b.sell_package_id:
+                    package_id = assign_package(t, b.customer_id, u["spa"], AssignPlanIn(
+                        package_id=b.sell_package_id, paid=b.sell_package_paid,
+                        payment_method=b.sell_package_method))
+                    if b.use_sold_package:
+                        pkg = t.one("SELECT plan_type FROM customer_plans WHERE id=%s AND customer_id=%s AND spa_id=%s",
+                                    (package_id, b.customer_id, u["spa"]))
+                        deduction = deduct_plan(t, a, pkg["plan_type"], None, u["spa"], True,
+                                                by=u["id"], plan_id=package_id)
+                elif b.plan_type:
+                    deduction = deduct_plan(t, a, b.plan_type, b.deduct_amount, u["spa"], True,
+                                            by=u["id"], plan_id=b.plan_id)
+
+                if b.complete_now:
+                    t.run("UPDATE appointments SET status='completed', updated_at=now() WHERE id=%s", (aid,))
+
+                payment = None
+                if b.collect_amount is not None:
+                    due = payment_due(t, a, u["spa"])
+                    if float(b.collect_amount) - due > 0.005:
+                        raise HTTPException(409, f"Payment exceeds the outstanding balance of Rs {due:.2f}")
+                    pid = t.insert("""INSERT INTO payments(spa_id,appointment_id,customer_id,amount,method,received_by)
+                                      VALUES(%s,%s,%s,%s,%s,%s)""",
+                                   (u["spa"], aid, b.customer_id, b.collect_amount, b.collect_method, u["id"]))
+                    payment = {"id": pid, "receipt_number": f"SP-{pid:06d}",
+                               "balance_due": round(due - float(b.collect_amount), 2)}
+                return {"id": aid, "plan_deduction": deduction, "membership_id": package_id, "payment": payment}
+        except pgerr.ExclusionViolation:
+            raise HTTPException(409, SLOT_TAKEN)
 
     @app.put("/api/appointments/{aid}")
     def edit_appointment(aid: int, b: AppointmentIn, u=Depends(member)):
@@ -1326,6 +1414,8 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                 raise HTTPException(404, "That membership does not belong to this customer")
             if plan["expires_on"] and dt.date.fromisoformat(str(plan["expires_on"])[:10]) < dt.date.today():
                 raise HTTPException(409, f"{plan['name']} expired on {plan['expires_on']}")
+            if not plan["paid_at"]:
+                raise HTTPException(409, f"Payment for {plan['name']} is still pending; collect it before using this membership")
             if plan["plan_type"] != plan_type:
                 plan_type = plan["plan_type"]
                 amount = round(a["duration_min"] / 60.0, 2) if plan_type == "hours" else round(float(a["price"]), 2)
@@ -1340,13 +1430,13 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                 amount = round(bal, 2)
         else:
             plan = t.one("""SELECT * FROM customer_plans
-                            WHERE customer_id=%s AND spa_id=%s AND plan_type=%s AND balance >= %s
-                              AND (expires_on IS NULL OR expires_on >= CURRENT_DATE)
+                            WHERE customer_id=%s AND spa_id=%s AND plan_type=%s AND paid_at IS NOT NULL
+                              AND balance >= %s AND (expires_on IS NULL OR expires_on >= CURRENT_DATE)
                             ORDER BY created_at, id LIMIT 1 FOR UPDATE""", (a["customer_id"], spa, plan_type, amount))
         if not plan and partial:
             plan = t.one("""SELECT * FROM customer_plans
-                            WHERE customer_id=%s AND spa_id=%s AND plan_type=%s AND balance > 0
-                              AND (expires_on IS NULL OR expires_on >= CURRENT_DATE)
+                            WHERE customer_id=%s AND spa_id=%s AND plan_type=%s AND paid_at IS NOT NULL
+                              AND balance > 0 AND (expires_on IS NULL OR expires_on >= CURRENT_DATE)
                             ORDER BY balance DESC, id LIMIT 1 FOR UPDATE""", (a["customer_id"], spa, plan_type))
             if plan:
                 full = amount

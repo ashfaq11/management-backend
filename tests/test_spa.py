@@ -1114,3 +1114,68 @@ class TestAbsences(Base):
         row = next(x for x in out["attendance"] if x["therapist_id"] == t)
         self.assertEqual(row["away"], 0.5)
         self.assertEqual(self.c.delete(f"/api/absences/{out['absences'][0]['id']}", headers=self.h).status_code, 204)
+
+
+class TestPhaseWorkflows(Base):
+    def test_booking_package_and_first_visit_collection_are_atomic(self):
+        t, s, c = self.seed()
+        package = self.post("/api/plan-packages", name="Starter", plan_type="hours", amount=2, price=1800).json()["id"]
+        body = dict(customer_id=c, therapist_id=t, service_id=s, start_at="2026-11-20T10:00",
+                    sell_package_id=package, sell_package_paid=True, sell_package_method="upi",
+                    use_sold_package=True, complete_now=True, collect_amount=500, collect_method="cash")
+        r = self.post("/api/appointments", **body)
+        self.assertEqual(r.status_code, 201, r.text)
+        self.assertEqual(r.json()["plan_deduction"]["amount"], 1.0)
+        self.assertEqual(r.json()["payment"]["balance_due"], 1500.0)
+        detail = self.c.get(f"/api/customers/{c}", headers=self.h).json()
+        self.assertEqual(detail["plans"][0]["balance"], 1.0)
+        self.assertEqual(detail["appointments"][0]["status"], "completed")
+        self.assertEqual(detail["payments"][0]["method"], "cash")
+
+    def test_booking_package_rolls_back_when_appointment_slot_is_taken(self):
+        t, s, c = self.seed()
+        package = self.post("/api/plan-packages", name="Starter", plan_type="hours", amount=2, price=1800).json()["id"]
+        self.post("/api/appointments", customer_id=c, therapist_id=t, service_id=s, start_at="2026-11-20T10:00")
+        r = self.post("/api/appointments", customer_id=c, therapist_id=t, service_id=s, start_at="2026-11-20T10:00",
+                      sell_package_id=package, sell_package_paid=True, sell_package_method="upi")
+        self.assertEqual(r.status_code, 409)
+        self.assertEqual(self.c.get(f"/api/customers/{c}", headers=self.h).json()["plans"], [])
+
+    def test_unpaid_membership_cannot_be_redeemed(self):
+        t, s, c = self.seed()
+        package = self.post("/api/plan-packages", name="Pending", plan_type="hours", amount=2, price=1800).json()["id"]
+        assigned = self.post(f"/api/customers/{c}/plans/assign", package_id=package, paid=False).json()
+        a = self.post("/api/appointments", customer_id=c, therapist_id=t, service_id=s, start_at="2026-11-20T10:00").json()["id"]
+        r = self.c.patch(f"/api/appointments/{a}/status", json={"status": "completed", "plan_type": "hours", "plan_id": assigned["id"]}, headers=self.h)
+        self.assertEqual(r.status_code, 409, r.text)
+        self.assertEqual(self.c.get(f"/api/customers/{c}", headers=self.h).json()["plans"][0]["balance"], 2.0)
+
+    def test_customer_past_visits_batch_and_rollback_on_overlap(self):
+        t, s, c = self.seed()
+        batch = [
+            {"on_date":"2026-11-10","time":"10:00","therapist_id":t,"service_id":s,"price":1500},
+            {"on_date":"2026-11-10","time":"11:00","therapist_id":t,"service_id":s,"duration_min":90,"notes":"Imported visit"}
+        ]
+        ok = self.c.post(f"/api/customers/{c}/past-visits", json=batch, headers=self.h)
+        self.assertEqual(ok.status_code, 201, ok.text)
+        self.assertEqual(ok.json()["created"], 2)
+        detail = self.c.get(f"/api/customers/{c}", headers=self.h).json()
+        self.assertEqual(len(detail["appointments"]), 2)
+        self.assertTrue(all(x["status"] == "completed" for x in detail["appointments"]))
+        self.assertEqual(float(detail["appointments"][0]["price"]), 1500.0)
+        conflict = self.c.post(f"/api/customers/{c}/past-visits", json=[
+            {"on_date":"2026-11-11","time":"10:00","therapist_id":t,"service_id":s},
+            {"on_date":"2026-11-11","time":"10:30","therapist_id":t,"service_id":s}
+        ], headers=self.h)
+        self.assertEqual(conflict.status_code, 409)
+        detail2 = self.c.get(f"/api/customers/{c}", headers=self.h).json()
+        self.assertEqual(len(detail2["appointments"]), 2)  # no partial batch
+
+    def test_staff_cannot_insert_general_past_visits(self):
+        t, s, c = self.seed()
+        self.post("/api/users", username="paststaff", password="paststaff123", role="staff")
+        tok = self.c.post("/api/auth/login", json={"username":"paststaff","password":"paststaff123"}).json()["token"]
+        h = {"Authorization": f"Bearer {tok}"}
+        r = self.c.post(f"/api/customers/{c}/past-visits",
+                        json=[{"on_date":"2026-11-10","time":"10:00","therapist_id":t,"service_id":s}], headers=h)
+        self.assertEqual(r.status_code, 403)
