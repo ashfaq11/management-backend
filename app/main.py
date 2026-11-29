@@ -222,6 +222,8 @@ class StatusIn(BaseModel):
     partial: bool = False  # balance short: take what is left, the rest is collected as a payment
     plan_id: Optional[int] = None  # deduct from this membership (else the oldest one with enough balance)
     keep_plan: bool = False  # cancel / no-show without returning the deduction
+    collect_amount: Optional[Decimal] = Field(default=None, gt=0, max_digits=12, decimal_places=2)
+    collect_method: Optional[Literal["cash", "upi", "card", "bank_transfer", "other"]] = None
 
 
 class CustomerPlanIn(BaseModel):
@@ -1514,10 +1516,26 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                              AND reversed_at IS NULL AND NOT at_booking""", (aid, u["spa"]))
                 elif b.status == "completed" and b.plan_type and not held:
                     deduction = deduct_plan(t, a, b.plan_type, b.deduct_amount, u["spa"], False, b.partial, u["id"], b.plan_id)
+                payment = None
+                if b.collect_amount is not None:
+                    if b.status != "completed":
+                        raise HTTPException(422, "Payments can only be collected when completing an appointment")
+                    if not b.collect_method:
+                        raise HTTPException(422, "Choose a payment method")
+                    if b.plan_type or held:
+                        raise HTTPException(409, "Choose either a membership deduction or a direct payment, not both")
+                    due = payment_due(t, a, u["spa"])
+                    if float(b.collect_amount) - due > 0.005:
+                        raise HTTPException(409, f"Payment exceeds the outstanding balance of Rs {due:.2f}")
+                    pid = t.insert("""INSERT INTO payments(spa_id,appointment_id,customer_id,amount,method,received_by)
+                                      VALUES(%s,%s,%s,%s,%s,%s)""",
+                                   (u["spa"], aid, a["customer_id"], b.collect_amount, b.collect_method, u["id"]))
+                    payment = {"id": pid, "receipt_number": f"SP-{pid:06d}",
+                               "balance_due": round(due - float(b.collect_amount), 2)}
                 t.run("UPDATE appointments SET status=%s, updated_at=now() WHERE id=%s", (b.status, aid))
         except pgerr.ExclusionViolation:
             raise HTTPException(409, SLOT_TAKEN)
-        return {"id": aid, "status": b.status, "plan_deduction": deduction}
+        return {"id": aid, "status": b.status, "plan_deduction": deduction, "payment": payment}
 
     # ---- appointment payments ------------------------------------------
     def payment_due(t, appointment: dict, spa: int) -> float:
