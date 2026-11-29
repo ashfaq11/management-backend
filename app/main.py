@@ -1919,25 +1919,29 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
         day = received_on or db.one("SELECT CURRENT_DATE AS d")["d"]
         return db.all("""SELECT activity.*, activity.activity_at AS received_at FROM (
                            SELECT 'payment'::text AS event_type, p.id AS id, p.id AS payment_id,
-                                  p.appointment_id, p.customer_id, p.amount, p.method, p.reference, p.note,
-                                  p.received_at AS activity_at, c.name AS customer, c.phone, a.start_at,
+                                  p.appointment_id, p.pos_sale_id, ps.invoice_number, p.customer_id, p.amount, p.method, p.reference, p.note,
+                                  p.received_at AS activity_at, c.name AS customer, c.phone,
+                                  COALESCE(a.start_at, ps.created_at AT TIME ZONE current_setting('TimeZone')) AS start_at,
                                   COALESCE(r.amount,0) AS refunded_amount, p.amount-COALESCE(r.amount,0) AS net_amount
                            FROM payments p JOIN customers c ON c.id=p.customer_id
-                           JOIN appointments a ON a.id=p.appointment_id
+                           LEFT JOIN appointments a ON a.id=p.appointment_id AND a.spa_id=p.spa_id
+                           LEFT JOIN pos_sales ps ON ps.id=p.pos_sale_id AND ps.spa_id=p.spa_id
                            LEFT JOIN LATERAL (SELECT SUM(amount) AS amount FROM payment_refunds
                               WHERE payment_id=p.id AND spa_id=p.spa_id) r ON TRUE
                            WHERE p.spa_id=%s AND p.received_at::date=%s
                            UNION ALL
                            SELECT 'refund'::text AS event_type, r.id AS id, p.id AS payment_id,
-                                  p.appointment_id, p.customer_id, r.amount, p.method, p.reference,
+                                  p.appointment_id, p.pos_sale_id, ps.invoice_number, p.customer_id, r.amount, p.method, p.reference,
                                   r.reason AS note, r.refunded_at AS activity_at, c.name AS customer, c.phone,
-                                  a.start_at, 0::numeric AS refunded_amount, -r.amount AS net_amount
+                                  COALESCE(a.start_at, ps.created_at AT TIME ZONE current_setting('TimeZone')) AS start_at,
+                                  0::numeric AS refunded_amount, -r.amount AS net_amount
                            FROM payment_refunds r JOIN payments p ON p.id=r.payment_id AND p.spa_id=r.spa_id
                            JOIN customers c ON c.id=p.customer_id
-                           JOIN appointments a ON a.id=p.appointment_id
+                           LEFT JOIN appointments a ON a.id=p.appointment_id AND a.spa_id=p.spa_id
+                           LEFT JOIN pos_sales ps ON ps.id=p.pos_sale_id AND ps.spa_id=p.spa_id
                            WHERE r.spa_id=%s AND r.refunded_at::date=%s
                          ) activity ORDER BY activity_at DESC, event_type DESC, id DESC LIMIT 1000""",
-                        (u["spa"], day, u["spa"], day))
+                         (u["spa"], day, u["spa"], day))
 
     @app.post("/api/payments/{pid}/refunds", status_code=201)
     def refund_payment(pid: int, b: RefundIn, u=Depends(admin)):
@@ -1976,9 +1980,12 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
     @app.get("/api/payments/settlement/pdf")
     def payment_settlement_pdf(received_on: dt.date | None = None, u=Depends(member)):
         r = payment_settlement(received_on, u)
-        lines = db.all("""SELECT p.id, p.received_at, p.amount, p.method, c.name AS customer, s.name AS service
+        lines = db.all("""SELECT p.id, p.received_at, p.amount, p.method, c.name AS customer,
+                                  COALESCE(s.name, 'POS ' || ps.invoice_number) AS service
                           FROM payments p JOIN customers c ON c.id=p.customer_id
-                          JOIN appointments a ON a.id=p.appointment_id JOIN services s ON s.id=a.service_id
+                          LEFT JOIN appointments a ON a.id=p.appointment_id AND a.spa_id=p.spa_id
+                          LEFT JOIN services s ON s.id=a.service_id
+                          LEFT JOIN pos_sales ps ON ps.id=p.pos_sale_id AND ps.spa_id=p.spa_id
                           WHERE p.spa_id=%s AND p.received_at::date=%s ORDER BY p.received_at""", (u["spa"], r["date"]))
         name = payroll.file_name(u["spa_name"], "Settlement", str(r["date"])[:10])
         return Response(payroll.settlement_pdf(r, lines, u["spa_name"]), media_type="application/pdf",
@@ -1995,6 +2002,11 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
 
     @app.get("/api/payments/{pid}/receipt")
     def payment_receipt(pid: int, u=Depends(member)):
+        source = db.one("SELECT pos_sale_id FROM payments WHERE id=%s AND spa_id=%s", (pid, u["spa"]))
+        if not source:
+            raise HTTPException(404, "Receipt not found")
+        if source["pos_sale_id"]:
+            return pos_invoice_response(source["pos_sale_id"], u)
         p = db.one("""SELECT p.*, c.name AS customer, c.phone, a.start_at, a.duration_min, s.name AS service,
                              t.name AS therapist, sp.name AS spa_name, sp.logo_data_url, sp.address AS spa_address
                       FROM payments p JOIN customers c ON c.id=p.customer_id
