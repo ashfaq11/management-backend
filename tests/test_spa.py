@@ -486,6 +486,73 @@ class TestPostgres(Base):
             create_app(DSN, "x; drop table users")
 
 
+
+class TestPOS(Base):
+    def test_pos_checkout_combines_appointment_retail_membership_tax_tip_and_split_tenders(self):
+        t, service, customer = self.seed()
+        product = self.post("/api/products", name="Massage oil", sku="OIL-1", category="Retail",
+                            price=300, cost_price=100, stock_qty=5, low_stock_qty=1).json()["id"]
+        package = self.post("/api/plan-packages", name="POS 5 Hours", plan_type="hours",
+                            amount=5, price=1200, validity_days=30).json()["id"]
+        appointment = self.post("/api/appointments", customer_id=customer, therapist_id=t, service_id=service,
+                                start_at="2026-11-20T10:00").json()["id"]
+
+        checkout = self.post("/api/pos/checkout", customer_id=customer, appointment_id=appointment,
+                             products=[{"product_id": product, "quantity": 2}],
+                             packages=[{"package_id": package}], discount_type="percent", discount_value=10,
+                             tax_rate=5, tip_amount=100,
+                             payments=[{"amount": 2000, "method": "cash"},
+                                       {"amount": 1691, "method": "upi", "reference": "UPI-POS-1"}])
+        self.assertEqual(checkout.status_code, 201, checkout.text)
+        invoice = checkout.json()
+        self.assertEqual(invoice["invoice_number"], "INV-000001")
+        self.assertEqual((invoice["subtotal"], invoice["discount"], invoice["tax_amount"], invoice["tip_amount"], invoice["total"]),
+                         (3800.0, 380.0, 171.0, 100.0, 3691.0))
+
+        detail = self.c.get(f"/api/customers/{customer}", headers=self.h).json()
+        self.assertEqual(detail["appointments"][0]["status"], "completed")
+        self.assertEqual(detail["appointments"][0]["balance_due"], 0.0)
+        self.assertEqual(detail["plans"][0]["balance"], 5.0)
+        self.assertEqual(detail["plans"][0]["price_paid"], 1080.0)
+        product_row = self.c.get("/api/products", headers=self.h).json()[0]
+        self.assertEqual(product_row["stock_qty"], 3.0)
+
+        invoice_pdf = self.c.get(f"/api/pos/sales/{invoice['id']}/invoice", headers=self.h)
+        self.assertEqual(invoice_pdf.status_code, 200)
+        self.assertTrue(invoice_pdf.content.startswith(b"%PDF"))
+        self.assertEqual(self.c.get(f"/api/pos/sales?received_on={spa_today()}", headers=self.h).json()[0]["invoice_number"],
+                         invoice["invoice_number"])
+        settlement = self.c.get(f"/api/payments/settlement?received_on={spa_today()}", headers=self.h).json()
+        self.assertEqual(settlement["gross"], 3691.0)
+
+    def test_pos_checkout_rolls_back_stock_and_appointment_when_tender_or_stock_fails(self):
+        t, service, customer = self.seed()
+        product = self.post("/api/products", name="One bottle", sku="ONE-1", price=500,
+                            stock_qty=1).json()["id"]
+        appointment = self.post("/api/appointments", customer_id=customer, therapist_id=t, service_id=service,
+                                start_at="2026-11-21T10:00").json()["id"]
+        too_many = self.post("/api/pos/checkout", customer_id=customer, appointment_id=appointment,
+                             products=[{"product_id": product, "quantity": 2}],
+                             payments=[{"amount": 3000, "method": "cash"}])
+        self.assertEqual(too_many.status_code, 409, too_many.text)
+        row = self.c.get("/api/appointments?date=2026-11-21", headers=self.h).json()[0]
+        self.assertEqual(row["status"], "booked")
+        self.assertEqual(self.c.get("/api/products", headers=self.h).json()[0]["stock_qty"], 1.0)
+
+        wrong_tender = self.post("/api/pos/checkout", customer_id=customer, appointment_id=appointment,
+                                 products=[{"product_id": product, "quantity": 1}],
+                                 payments=[{"amount": 1, "method": "cash"}])
+        self.assertEqual(wrong_tender.status_code, 422, wrong_tender.text)
+        self.assertEqual(self.c.get("/api/products", headers=self.h).json()[0]["stock_qty"], 1.0)
+        self.assertEqual(self.c.get("/api/appointments?date=2026-11-21", headers=self.h).json()[0]["status"], "booked")
+
+    def test_pos_products_are_tenant_scoped_and_stock_cannot_go_negative(self):
+        product = self.post("/api/products", name="Cream", price=150, stock_qty=2).json()["id"]
+        adjust = self.c.post(f"/api/products/{product}/stock",
+                             json={"quantity_delta": -3, "reason": "Incorrect count"}, headers=self.h)
+        self.assertEqual(adjust.status_code, 409)
+        self.assertEqual(self.c.get("/api/products", headers=self.h).json()[0]["stock_qty"], 2.0)
+
 if __name__ == "__main__":
     unittest.main()
 
