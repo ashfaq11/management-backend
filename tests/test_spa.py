@@ -1122,15 +1122,27 @@ class TestPhaseWorkflows(Base):
         package = self.post("/api/plan-packages", name="Starter", plan_type="hours", amount=2, price=1800).json()["id"]
         body = dict(customer_id=c, therapist_id=t, service_id=s, start_at="2026-11-20T10:00",
                     sell_package_id=package, sell_package_paid=True, sell_package_method="upi",
-                    use_sold_package=True, complete_now=True, collect_amount=500, collect_method="cash")
+                    use_sold_package=True, complete_now=True)
         r = self.post("/api/appointments", **body)
         self.assertEqual(r.status_code, 201, r.text)
         self.assertEqual(r.json()["plan_deduction"]["amount"], 1.0)
-        self.assertEqual(r.json()["payment"]["balance_due"], 1500.0)
+        self.assertIsNone(r.json()["payment"])
         detail = self.c.get(f"/api/customers/{c}", headers=self.h).json()
         self.assertEqual(detail["plans"][0]["balance"], 1.0)
         self.assertEqual(detail["appointments"][0]["status"], "completed")
-        self.assertEqual(detail["payments"][0]["method"], "cash")
+        self.assertEqual(detail["payments"], [])
+
+    def test_completed_booking_collection_is_atomic(self):
+        t, s, c = self.seed()
+        r = self.post("/api/appointments", customer_id=c, therapist_id=t, service_id=s,
+                      start_at="2026-11-20T10:00", complete_now=True,
+                      collect_amount=500, collect_method="upi")
+        self.assertEqual(r.status_code, 201, r.text)
+        self.assertEqual(r.json()["payment"]["balance_due"], 1500.0)
+        detail = self.c.get(f"/api/customers/{c}", headers=self.h).json()
+        self.assertEqual(detail["appointments"][0]["status"], "completed")
+        self.assertEqual(detail["payments"][0]["method"], "upi")
+        self.assertEqual(float(detail["payments"][0]["amount"]), 500.0)
 
     def test_booking_package_rolls_back_when_appointment_slot_is_taken(self):
         t, s, c = self.seed()
@@ -1162,7 +1174,8 @@ class TestPhaseWorkflows(Base):
         detail = self.c.get(f"/api/customers/{c}", headers=self.h).json()
         self.assertEqual(len(detail["appointments"]), 2)
         self.assertTrue(all(x["status"] == "completed" for x in detail["appointments"]))
-        self.assertEqual(float(detail["appointments"][0]["price"]), 1500.0)
+        first_visit = next(x for x in detail["appointments"] if x["start_at"].endswith("10:00"))
+        self.assertEqual(float(first_visit["price"]), 1500.0)
         conflict = self.c.post(f"/api/customers/{c}/past-visits", json=[
             {"on_date":"2026-11-11","time":"10:00","therapist_id":t,"service_id":s},
             {"on_date":"2026-11-11","time":"10:30","therapist_id":t,"service_id":s}
