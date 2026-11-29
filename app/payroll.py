@@ -68,6 +68,102 @@ def generated_at() -> dt.datetime:
     return dt.datetime.now(ZoneInfo("Asia/Kolkata"))
 
 
+
+def plan_receipt_pdf(p: dict, business: str) -> bytes:
+    """PDF receipt for a paid membership-plan purchase."""
+    import base64
+    import re
+    from io import BytesIO
+    from xml.sax.saxutils import escape
+    from reportlab.lib import colors
+    from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_RIGHT
+    from reportlab.lib.pagesizes import A5
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.lib.utils import ImageReader
+    from reportlab.platypus import Image, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+
+    fonts()
+    out = io.BytesIO()
+    doc = SimpleDocTemplate(out, pagesize=A5, rightMargin=30, leftMargin=30, topMargin=28, bottomMargin=28)
+    ink, muted, line, accent = colors.HexColor("#171717"), colors.HexColor("#777777"), colors.HexColor("#dedede"), colors.HexColor("#0e6e6a")
+    def st(name, **kw):
+        return ParagraphStyle(name, fontName="Inter", fontSize=8, leading=11, textColor=ink, **kw)
+    title = st("plan_title", fontName="Inter-Bold", fontSize=17, leading=20, alignment=TA_RIGHT)
+    small = st("plan_small", fontSize=7, leading=9, textColor=muted)
+    label = st("plan_label", fontName="Inter-Bold", fontSize=7, leading=9)
+    right = st("plan_right", alignment=TA_RIGHT)
+    body = st("plan_body")
+    story = []
+    logo = None
+    data_url = p.get("logo_data_url") or ""
+    match = re.fullmatch(r"data:image/(?:png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})", data_url)
+    if match:
+        try:
+            raw = base64.b64decode(match.group(1), validate=True)
+            reader = ImageReader(BytesIO(raw))
+            iw, ih = reader.getSize()
+            scale = min(54 / max(iw, 1), 46 / max(ih, 1))
+            logo = Image(BytesIO(raw), width=iw * scale, height=ih * scale)
+        except Exception:
+            logo = None
+    brand = [Paragraph(escape(business), st("plan_brand", fontName="Inter-Bold", fontSize=11, leading=14))]
+    if p.get("spa_address"):
+        brand.append(Paragraph(escape(str(p["spa_address"])), small))
+    if p.get("gstin"):
+        brand.append(Paragraph("GSTIN: " + escape(str(p["gstin"])), small))
+    header = Table([[logo or "", brand, Paragraph("PLAN PURCHASE<br/>RECEIPT", title)]],
+                   colWidths=[58, 190, 120])
+    header.setStyle(TableStyle([
+        ("VALIGN", (0,0), (-1,-1), "MIDDLE"), ("LEFTPADDING", (0,0), (-1,-1), 0),
+        ("RIGHTPADDING", (0,0), (-1,-1), 5), ("BOTTOMPADDING", (0,0), (-1,-1), 10),
+        ("LINEBELOW", (0,0), (-1,-1), 0.8, line),
+    ]))
+    story += [header, Spacer(1, 12)]
+    receipt_no = f"MEM-{int(p['id']):06d}"
+    paid_on = str(p.get("paid_at") or p.get("created_at") or "")[:16].replace("T", " ")
+    story.append(Table([
+        [Paragraph("RECEIPT NUMBER", label), Paragraph("PAYMENT DATE", label)],
+        [Paragraph(receipt_no, body), Paragraph(paid_on or "—", body)],
+    ], colWidths=[184, 184], style=TableStyle([
+        ("BACKGROUND", (0,0), (-1,0), colors.HexColor("#f1f1f1")),
+        ("VALIGN", (0,0), (-1,-1), "MIDDLE"), ("LEFTPADDING", (0,0), (-1,-1), 8),
+        ("RIGHTPADDING", (0,0), (-1,-1), 8), ("TOPPADDING", (0,0), (-1,-1), 6),
+        ("BOTTOMPADDING", (0,0), (-1,-1), 6),
+    ])))
+    story += [Spacer(1, 12), Paragraph("CUSTOMER DETAILS", label),
+              Paragraph(escape(str(p.get("customer") or "Customer")), body),
+              Paragraph("Phone: " + escape(str(p.get("phone") or "—")), small), Spacer(1, 12),
+              Paragraph("PURCHASED PLAN", label), Spacer(1, 5)]
+    unit = "hours" if p.get("plan_type") == "hours" else "rupees wallet"
+    details = [
+        ["Plan name", str(p.get("name") or "Membership plan")],
+        ["Plan type", unit.title()],
+        ["Purchased amount", (f"{float(p.get('purchased_amount') or 0):,.2f} " + ("hrs" if p.get("plan_type") == "hours" else "₹"))],
+        ["Balance remaining", (f"{float(p.get('balance') or 0):,.2f} " + ("hrs" if p.get("plan_type") == "hours" else "₹"))],
+        ["Valid until", str(p.get("expires_on") or "No expiry")[:10]],
+        ["Payment method", str(p.get("payment_method") or "—").replace("_", " ").title()],
+    ]
+    tbl = Table([[Paragraph(escape(a), small), Paragraph(escape(b), right)] for a,b in details], colWidths=[184,184])
+    tbl.setStyle(TableStyle([
+        ("LINEBELOW", (0,0), (-1,-1), 0.45, line), ("VALIGN", (0,0), (-1,-1), "MIDDLE"),
+        ("LEFTPADDING", (0,0), (-1,-1), 5), ("RIGHTPADDING", (0,0), (-1,-1), 5),
+        ("TOPPADDING", (0,0), (-1,-1), 7), ("BOTTOMPADDING", (0,0), (-1,-1), 7),
+    ]))
+    story += [tbl, Spacer(1, 12)]
+    amount = float(p.get("price_paid") or 0)
+    total = Table([[Paragraph("TOTAL AMOUNT RECEIVED", label),
+                    Paragraph("₹" + f"{amount:,.2f}", st("plan_total", fontName="Inter-Bold", fontSize=15, leading=18,
+                                                          alignment=TA_RIGHT, textColor=accent))]], colWidths=[184,184])
+    total.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,-1),colors.HexColor("#f1f1f1")),
+                               ("LEFTPADDING",(0,0),(-1,-1),10),("RIGHTPADDING",(0,0),(-1,-1),10),
+                               ("TOPPADDING",(0,0),(-1,-1),10),("BOTTOMPADDING",(0,0),(-1,-1),10),
+                               ("VALIGN",(0,0),(-1,-1),"MIDDLE")]))
+    story += [total, Spacer(1, 16), Paragraph("Thank you for choosing us!", st("plan_thanks", fontName="Inter-Bold", alignment=TA_CENTER)),
+              Paragraph("This receipt confirms payment for the membership plan shown above.", st("plan_note", fontSize=6.5, leading=8, textColor=muted, alignment=TA_CENTER))]
+    doc.build(story)
+    return out.getvalue()
+
+
 def file_name(business: str, doc: str, *parts: str) -> str:
     """Standard export name: Spa-Name_Document_Period[_Filter...]_YYYYMMDD-HHMM (no extension)."""
     import re
