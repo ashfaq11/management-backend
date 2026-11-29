@@ -906,6 +906,26 @@ class TestPriorityOneOperations(Base):
         self.assertEqual(len(history), 2)
         self.assertEqual(history[0]["method"], "cash")
 
+    def test_fully_paid_booking_can_be_completed_without_collecting_again(self):
+        t, s, c = self.seed()
+        a = self.booking(t, s, c, "2026-11-20T10:00").json()["id"]
+
+        paid = self.c.post(f"/api/appointments/{a}/payments",
+                           json={"amount": 2000, "method": "cash"}, headers=self.h)
+        self.assertEqual(paid.status_code, 201, paid.text)
+        self.assertEqual(paid.json()["balance_due"], 0.0)
+
+        completed = self.c.patch(f"/api/appointments/{a}/status",
+                                 json={"status": "completed"}, headers=self.h)
+        self.assertEqual(completed.status_code, 200, completed.text)
+        self.assertIsNone(completed.json()["payment"])
+
+        row = next(x for x in self.c.get("/api/appointments?date=2026-11-20", headers=self.h).json()
+                   if x["id"] == a)
+        self.assertEqual((row["status"], row["payment_status"], row["paid_amount"], row["balance_due"]),
+                         ("completed", "paid", 2000.0, 0.0))
+        self.assertEqual(len(self.c.get(f"/api/customers/{c}", headers=self.h).json()["payments"]), 1)
+
     def test_prepaid_redemption_prevents_double_cash_collection(self):
         t, s, c = self.seed()
         self.c.post(f"/api/customers/{c}/plans",
