@@ -138,11 +138,15 @@ def plan_receipt_pdf(p: dict, business: str) -> bytes:
     details = [
         ["Plan name", str(p.get("name") or "Membership plan")],
         ["Plan type", unit.title()],
-        ["Purchased amount", (f"{float(p.get('purchased_amount') or 0):,.2f} " + ("hrs" if p.get("plan_type") == "hours" else "₹"))],
-        [("Top-up amount" if p.get("receipt_kind") == "topup" else "Balance remaining"), (f"{float(p.get('balance') or 0):,.2f} " + ("hrs" if p.get("plan_type") == "hours" else "₹"))],
+        [("Top-up amount" if p.get("receipt_kind") == "topup" else "Purchased amount"), ("{:,.2f} {}".format(float(p.get("purchased_amount") or 0), "hrs" if p.get("plan_type") == "hours" else "₹"))],
+    ]
+    if p.get("receipt_kind") != "topup":
+        details.append(["Balance remaining", ("{:,.2f} {}".format(float(p.get("balance") or 0), "hrs" if p.get("plan_type") == "hours" else "₹"))])
+    details += [
         ["Valid until", str(p.get("expires_on") or "No expiry")[:10]],
         ["Payment method", str(p.get("payment_method") or "—").replace("_", " ").title()],
     ]
+    if p.get("note"): details.append(["Note", str(p["note"])])
     tbl = Table([[Paragraph(escape(a), small), Paragraph(escape(b), right)] for a,b in details], colWidths=[184,184])
     tbl.setStyle(TableStyle([
         ("LINEBELOW", (0,0), (-1,-1), 0.45, line), ("VALIGN", (0,0), (-1,-1), "MIDDLE"),
@@ -159,7 +163,7 @@ def plan_receipt_pdf(p: dict, business: str) -> bytes:
                                ("TOPPADDING",(0,0),(-1,-1),10),("BOTTOMPADDING",(0,0),(-1,-1),10),
                                ("VALIGN",(0,0),(-1,-1),"MIDDLE")]))
     story += [total, Spacer(1, 16), Paragraph("Thank you for choosing us!", st("plan_thanks", fontName="Inter-Bold", alignment=TA_CENTER)),
-              Paragraph("This receipt confirms payment for the membership plan shown above.", st("plan_note", fontSize=6.5, leading=8, textColor=muted, alignment=TA_CENTER))]
+              Paragraph("This receipt confirms payment for the " + ("membership top-up" if p.get("receipt_kind") == "topup" else "membership plan") + " shown above.", st("plan_note", fontSize=6.5, leading=8, textColor=muted, alignment=TA_CENTER))]
     doc.build(story)
     return out.getvalue()
 
