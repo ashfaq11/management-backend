@@ -26,6 +26,21 @@ erDiagram
   customers ||--o{ payments : has
   users ||--o{ payments : has
   spas ||--o{ payments : has
+  appointments ||--o{ pos_sale_items : has
+  appointments ||--o{ pos_sales : has
+  customers ||--o{ pos_sales : has
+  customer_plans ||--o{ pos_sale_items : has
+  plan_packages ||--o{ pos_sale_items : has
+  payments ||--o{ pos_sales : has
+  pos_sales ||--o{ pos_sale_items : has
+  products ||--o{ pos_sale_items : has
+  products ||--o{ product_stock_movements : has
+  spas ||--o{ pos_sale_items : has
+  spas ||--o{ pos_sales : has
+  spas ||--o{ product_stock_movements : has
+  spas ||--o{ products : has
+  users ||--o{ pos_sales : has
+  users ||--o{ product_stock_movements : has
   spas ||--o{ plan_packages : has
   customer_plans ||--o{ plan_past_usage : has
   spas ||--o{ plan_past_usage : has
@@ -64,11 +79,15 @@ erDiagram
 | [`customers`](#customers) | Spa clients, created by onboarding or by hand. |
 | [`expenses`](#expenses) | One-off spa costs on a given date. |
 | [`payment_refunds`](#payment_refunds) | Immutable partial or full refunds against recorded appointment payments. |
-| [`payments`](#payments) | Amounts collected from customers against appointments; multiple partial payments are allowed. |
+| [`payments`](#payments) | Amounts collected from customers against appointments or POS invoices; multiple partial payments are allowed. |
 | [`plan_packages`](#plan_packages) | Plans a spa sells at a fixed price; staff assign them to customers. |
 | [`plan_past_usage`](#plan_past_usage) | Sessions taken on a membership before it was entered in the app (no appointment row). |
 | [`plan_redemptions`](#plan_redemptions) | Auditable deductions from prepaid customer plans for completed appointments; reversal restores the balance. |
 | [`plan_topups`](#plan_topups) | Amounts added to an existing prepaid plan after it was sold. |
+| [`pos_sale_items`](#pos_sale_items) | Immutable line snapshots for services, retail products and membership packages on a POS invoice. |
+| [`pos_sales`](#pos_sales) | POS invoices combining appointment balances, retail products and membership sales. |
+| [`product_stock_movements`](#product_stock_movements) | Append-only stock ledger for opening quantities, sales and manual adjustments. |
+| [`products`](#products) | Retail products sold through POS; stock is tracked in the spa-specific stock quantity. |
 | [`platform_settings`](#platform_settings) | One row of settings for the whole platform, edited by the superadmin. |
 | [`recurring_expenses`](#recurring_expenses) | A cost charged every month on a fixed day (rent, electricity, internet...), counted in each month it is active. |
 | [`services`](#services) | Price list of treatments. Editing a price affects future bookings only. |
@@ -292,7 +311,8 @@ Amounts collected from customers against appointments; multiple partial payments
 |---|---|---|---|---|
 | `id` | bigint | no | identity | Identity and receipt number source. |
 | `spa_id` | bigint | no |  | Owning spa for tenant isolation. |
-| `appointment_id` | bigint | no |  | Appointment this payment settles. |
+| `appointment_id` | bigint | yes |  | Appointment this payment settles; NULL for the invoice-only portion of a POS tender. |
+| `pos_sale_id` | bigint | yes |  | POS invoice whose tender this payment records; appointment_id is populated only for the service-balance allocation. |
 | `customer_id` | bigint | no |  | Customer from whom payment was received. |
 | `amount` | numeric(12,2) | no |  | Gross amount received in INR. |
 | `method` | text | no |  | Collection method: cash, UPI, card, bank transfer, or other. |
@@ -309,12 +329,16 @@ Amounts collected from customers against appointments; multiple partial payments
 - Foreign key `payments_appointment_id_fkey`: `FOREIGN KEY (appointment_id) REFERENCES appointments(id)`
 - Foreign key `payments_customer_id_fkey`: `FOREIGN KEY (customer_id) REFERENCES customers(id)`
 - Foreign key `payments_received_by_fkey`: `FOREIGN KEY (received_by) REFERENCES users(id)`
+- Foreign key `payments_pos_sale_id_fkey`: `FOREIGN KEY (pos_sale_id) REFERENCES pos_sales(id)`
 - Foreign key `payments_spa_id_fkey`: `FOREIGN KEY (spa_id) REFERENCES spas(id)`
+- Check `payments_source_check`: `CHECK (((appointment_id IS NOT NULL) OR (pos_sale_id IS NOT NULL)))`
 - Primary key `payments_pkey`: `PRIMARY KEY (id)`
 
 **Indexes**
 
 - `payments_appointment_idx`: `CREATE INDEX payments_appointment_idx ON payments USING btree (spa_id, appointment_id, received_at)`
+- `payments_pos_sale_idx`: `CREATE INDEX payments_pos_sale_idx ON payments USING btree (spa_id, pos_sale_id, received_at)`
+- `payments_pos_sale_idx`: `CREATE INDEX payments_pos_sale_idx ON payments USING btree (spa_id, pos_sale_id, received_at)`
 - `payments_spa_received_idx`: `CREATE INDEX payments_spa_received_idx ON payments USING btree (spa_id, received_at DESC)`
 
 ## plan_packages
@@ -457,6 +481,151 @@ One row of settings for the whole platform, edited by the superadmin.
 - Check `platform_settings_id_check`: `CHECK ((id = 1))`
 - Check `platform_settings_trial_days_check`: `CHECK (((trial_days >= 1) AND (trial_days <= 365)))`
 - Primary key `platform_settings_pkey`: `PRIMARY KEY (id)`
+
+## pos_sale_items
+
+Immutable line snapshots for services, products and membership packages on a POS invoice.
+
+| Column | Type | Null | Default | Description |
+|---|---|---|---|---|
+| \`id\` | bigint | no | identity | Identity. |
+| \`sale_id\` | bigint | no |  | POS invoice. |
+| \`spa_id\` | bigint | no |  | Owning spa. |
+| \`item_type\` | text | no |  | Appointment service, retail product, or membership package. |
+| \`description\` | text | no |  | Item name captured at checkout so catalogue changes do not alter past invoices. |
+| \`appointment_id\` | bigint | yes |  | Appointment represented by this service line. |
+| \`product_id\` | bigint | yes |  | Retail product sold on this line. |
+| \`package_id\` | bigint | yes |  | Membership package assigned on this line. |
+| \`customer_plan_id\` | bigint | yes |  | Customer membership created by this line. |
+| \`quantity\` | numeric(12,3) | no |  | Quantity sold; fractional product quantities are supported. |
+| \`unit_price\` | numeric(12,2) | no |  | Unit price captured at checkout in INR. |
+| \`discount_amount\` | numeric(12,2) | no | \`0\` | Invoice discount allocated to this line. |
+| \`tax_amount\` | numeric(12,2) | no | \`0\` | Tax allocated to this line. |
+| \`line_total\` | numeric(12,2) | no |  | Line value after discount and including allocated tax. |
+
+**Constraints**
+
+- Check \`pos_sale_items_discount_amount_check\`: \`CHECK ((discount_amount >= (0)::numeric))\`
+- Check \`pos_sale_items_item_type_check\`: \`CHECK ((item_type = ANY (ARRAY['appointment'::text, 'product'::text, 'membership'::text])) )\`
+- Check \`pos_sale_items_line_total_check\`: \`CHECK ((line_total >= (0)::numeric))\`
+- Check \`pos_sale_items_quantity_check\`: \`CHECK ((quantity > (0)::numeric))\`
+- Check \`pos_sale_items_tax_amount_check\`: \`CHECK ((tax_amount >= (0)::numeric))\`
+- Check \`pos_sale_items_unit_price_check\`: \`CHECK ((unit_price >= (0)::numeric))\`
+- Foreign key \`pos_sale_items_appointment_id_fkey\`: \`FOREIGN KEY (appointment_id) REFERENCES appointments(id)\`
+- Foreign key \`pos_sale_items_customer_plan_id_fkey\`: \`FOREIGN KEY (customer_plan_id) REFERENCES customer_plans(id)\`
+- Foreign key \`pos_sale_items_package_id_fkey\`: \`FOREIGN KEY (package_id) REFERENCES plan_packages(id)\`
+- Foreign key \`pos_sale_items_product_id_fkey\`: \`FOREIGN KEY (product_id) REFERENCES products(id)\`
+- Foreign key \`pos_sale_items_sale_id_fkey\`: \`FOREIGN KEY (sale_id) REFERENCES pos_sales(id)\`
+- Foreign key \`pos_sale_items_spa_id_fkey\`: \`FOREIGN KEY (spa_id) REFERENCES spas(id)\`
+- Primary key \`pos_sale_items_pkey\`: \`PRIMARY KEY (id)\`
+
+**Indexes**
+
+- \`pos_sale_items_sale_idx\`: \`CREATE INDEX pos_sale_items_sale_idx ON pos_sale_items USING btree (spa_id, sale_id, id)\`
+
+## pos_sales
+
+POS invoices combining appointment balances, retail products and membership sales.
+
+| Column | Type | Null | Default | Description |
+|---|---|---|---|---|
+| \`id\` | bigint | no | identity | Identity. |
+| \`spa_id\` | bigint | no |  | Owning spa. |
+| \`invoice_number\` | text | yes |  | Human-readable invoice number, assigned from the sale identity. |
+| \`customer_id\` | bigint | yes |  | Customer; NULL is stored only for pre-migration records. New walk-in sales use a walk-in customer profile. |
+| \`appointment_id\` | bigint | yes |  | Optional appointment checked out on this invoice; one POS invoice per appointment. |
+| \`subtotal\` | numeric(12,2) | no |  | Line-item value before invoice discount and tax. |
+| \`discount\` | numeric(12,2) | no | \`0\` | Invoice discount allocated across the invoice lines. |
+| \`tax_rate\` | numeric(5,2) | no | \`0\` | Tax percentage applied to the discounted subtotal; configured by the cashier. |
+| \`tax_amount\` | numeric(12,2) | no | \`0\` | Tax collected on the discounted subtotal. |
+| \`tip_amount\` | numeric(12,2) | no | \`0\` | Optional gratuity collected for the team. |
+| \`total\` | numeric(12,2) | no |  | Final invoice total including tax and tip. |
+| \`notes\` | text | yes |  | Optional cashier note. |
+| \`created_by\` | bigint | yes |  | Login that created the invoice. |
+| \`created_at\` | timestamp with time zone | no | \`now()\` | When the invoice was created. |
+
+**Constraints**
+
+- Check \`pos_sales_discount_check\`: \`CHECK (((discount >= (0)::numeric) AND (discount <= subtotal)) )\`
+- Check \`pos_sales_subtotal_check\`: \`CHECK ((subtotal >= (0)::numeric))\`
+- Check \`pos_sales_tax_amount_check\`: \`CHECK ((tax_amount >= (0)::numeric))\`
+- Check \`pos_sales_tax_rate_check\`: \`CHECK (((tax_rate >= (0)::numeric) AND (tax_rate <= (28)::numeric)))\`
+- Check \`pos_sales_tip_amount_check\`: \`CHECK ((tip_amount >= (0)::numeric))\`
+- Check \`pos_sales_total_check\`: \`CHECK ((total >= (0)::numeric))\`
+- Foreign key \`pos_sales_appointment_id_fkey\`: \`FOREIGN KEY (appointment_id) REFERENCES appointments(id)\`
+- Foreign key \`pos_sales_created_by_fkey\`: \`FOREIGN KEY (created_by) REFERENCES users(id)\`
+- Foreign key \`pos_sales_customer_id_fkey\`: \`FOREIGN KEY (customer_id) REFERENCES customers(id)\`
+- Foreign key \`pos_sales_spa_id_fkey\`: \`FOREIGN KEY (spa_id) REFERENCES spas(id)\`
+- Primary key \`pos_sales_pkey\`: \`PRIMARY KEY (id)\`
+
+**Indexes**
+
+- \`pos_sales_appointment_key\`: \`CREATE UNIQUE INDEX pos_sales_appointment_key ON pos_sales USING btree (spa_id, appointment_id) WHERE (appointment_id IS NOT NULL)\`
+- \`pos_sales_invoice_key\`: \`CREATE UNIQUE INDEX pos_sales_invoice_key ON pos_sales USING btree (spa_id, invoice_number) WHERE (invoice_number IS NOT NULL)\`
+- \`pos_sales_spa_created_idx\`: \`CREATE INDEX pos_sales_spa_created_idx ON pos_sales USING btree (spa_id, created_at DESC)\`
+
+## product_stock_movements
+
+Append-only stock ledger for opening quantities, sales and manual adjustments.
+
+| Column | Type | Null | Default | Description |
+|---|---|---|---|---|
+| \`id\` | bigint | no | identity | Identity. |
+| \`spa_id\` | bigint | no |  | Owning spa. |
+| \`product_id\` | bigint | no |  | Product whose stock changed. |
+| \`movement_type\` | text | no |  | Opening, sale or manual adjustment. |
+| \`quantity_delta\` | numeric(12,3) | no |  | Positive quantity adds stock; negative quantity removes stock. |
+| \`reference\` | text | yes |  | Optional invoice or external reference for the movement. |
+| \`note\` | text | yes |  | Reason for the stock movement. |
+| \`created_by\` | bigint | yes |  | Login that recorded the movement. |
+| \`created_at\` | timestamp with time zone | no | \`now()\` | When the movement was recorded. |
+
+**Constraints**
+
+- Check \`product_stock_movements_movement_type_check\`: \`CHECK ((movement_type = ANY (ARRAY['opening'::text, 'sale'::text, 'adjustment'::text])))\`
+- Check \`product_stock_movements_quantity_delta_check\`: \`CHECK ((quantity_delta <> (0)::numeric))\`
+- Foreign key \`product_stock_movements_created_by_fkey\`: \`FOREIGN KEY (created_by) REFERENCES users(id)\`
+- Foreign key \`product_stock_movements_product_id_fkey\`: \`FOREIGN KEY (product_id) REFERENCES products(id)\`
+- Foreign key \`product_stock_movements_spa_id_fkey\`: \`FOREIGN KEY (spa_id) REFERENCES spas(id)\`
+- Primary key \`product_stock_movements_pkey\`: \`PRIMARY KEY (id)\`
+
+**Indexes**
+
+- \`product_stock_movements_product_idx\`: \`CREATE INDEX product_stock_movements_product_idx ON product_stock_movements USING btree (spa_id, product_id, created_at DESC)\`
+
+## products
+
+Retail products sold through POS; stock is tracked in the spa-specific stock quantity.
+
+| Column | Type | Null | Default | Description |
+|---|---|---|---|---|
+| \`id\` | bigint | no | identity | Identity. |
+| \`spa_id\` | bigint | no |  | Owning spa. |
+| \`name\` | text | no |  | Product name. |
+| \`sku\` | text | yes |  | Optional stock keeping unit, unique within the spa when supplied. |
+| \`category\` | text | yes |  | Optional product category. |
+| \`price\` | numeric(12,2) | no |  | Selling price in INR. |
+| \`cost_price\` | numeric(12,2) | no | \`0\` | Product cost in INR. |
+| \`stock_qty\` | numeric(12,3) | no | \`0\` | Current stock on hand, reduced atomically when products are sold. |
+| \`low_stock_qty\` | numeric(12,3) | no | \`0\` | Stock threshold used to identify products needing replenishment. |
+| \`is_active\` | boolean | no | \`true\` | Inactive products are hidden from checkout, but existing invoices remain intact. |
+| \`created_at\` | timestamp with time zone | no | \`now()\` | When the product was created. |
+| \`updated_at\` | timestamp with time zone | no | \`now()\` | Last product or stock update. |
+
+**Constraints**
+
+- Check \`products_cost_price_check\`: \`CHECK ((cost_price >= (0)::numeric))\`
+- Check \`products_low_stock_qty_check\`: \`CHECK ((low_stock_qty >= (0)::numeric))\`
+- Check \`products_name_check\`: \`CHECK ((length(btrim(name)) > 0))\`
+- Check \`products_price_check\`: \`CHECK ((price >= (0)::numeric))\`
+- Check \`products_stock_qty_check\`: \`CHECK ((stock_qty >= (0)::numeric))\`
+- Foreign key \`products_spa_id_fkey\`: \`FOREIGN KEY (spa_id) REFERENCES spas(id)\`
+- Primary key \`products_pkey\`: \`PRIMARY KEY (id)\`
+
+**Indexes**
+
+- \`products_spa_active_idx\`: \`CREATE INDEX products_spa_active_idx ON products USING btree (spa_id, is_active, lower(name))\`
+- \`products_spa_sku_key\`: \`CREATE UNIQUE INDEX products_spa_sku_key ON products USING btree (spa_id, lower(sku)) WHERE ((sku IS NOT NULL) AND (length(btrim(sku)) > 0))\`
 
 ## recurring_expenses
 
