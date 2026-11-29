@@ -1766,7 +1766,7 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                 unit = money(product["price"])
                 cart.append({"item_type":"product","description":product["name"],"appointment_id":None,
                              "product_id":product["id"],"package_id":None,"quantity":qty,"unit_price":unit,
-                             "gross":money(unit*qty),"stock":product,"package":None})
+                             "cost_price":money(product["cost_price"]),"gross":money(unit*qty),"stock":product,"package":None})
             for line in b.packages:
                 package = t.one("SELECT * FROM plan_packages WHERE id=%s AND spa_id=%s AND is_active FOR UPDATE",
                                 (line.package_id, u["spa"]))
@@ -1862,11 +1862,11 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                     plan_ids.append(plan_id)
 
                 t.insert("""INSERT INTO pos_sale_items(sale_id,spa_id,item_type,description,appointment_id,product_id,
-                                                        package_id,customer_plan_id,quantity,unit_price,discount_amount,tax_amount,line_total)
-                            VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                                                        package_id,customer_plan_id,quantity,unit_price,cost_price,discount_amount,tax_amount,line_total)
+                            VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
                          (sid,u["spa"],line["item_type"],line["description"],line["appointment_id"],line["product_id"],
-                          line["package_id"],plan_id,line["quantity"],line["unit_price"],line["discount"],line_tax,
-                          money(line["net"]+line_tax)))
+                          line["package_id"],plan_id,line["quantity"],line["unit_price"],line.get("cost_price", Decimal("0")),
+                          line["discount"],line_tax,money(line["net"]+line_tax)))
                 if line["item_type"] == "product":
                     product = line["stock"]
                     t.run("UPDATE products SET stock_qty=stock_qty-%s,updated_at=now() WHERE id=%s AND spa_id=%s",
@@ -2379,7 +2379,7 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                                 AND EXISTS (SELECT 1 FROM plan_redemptions r
                                             WHERE r.appointment_id=a.id AND r.reversed_at IS NULL)""", args)["v"]
         paid_by_plan = payroll.money(by_plan)
-        pos_totals = {"retail_sales": 0.0, "pos_tax": 0.0, "tips": 0.0}
+        pos_totals = {"retail_sales": 0.0, "retail_cost": 0.0, "pos_tax": 0.0, "tips": 0.0}
         if therapist_id is None and service_id is None:
             pos_filter = " AND ps.customer_id=%s" if customer_id is not None else ""
             pos_args = (u["spa"], lo, hi, *cargs)
@@ -2388,11 +2388,15 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                               JOIN pos_sale_items i ON i.sale_id=ps.id AND i.spa_id=ps.spa_id
                               WHERE ps.spa_id=%s AND ps.created_at >= %s AND ps.created_at < %s{pos_filter}
                                 AND i.item_type='product'),0) AS retail_sales,
+                    COALESCE((SELECT SUM(i.cost_price*i.quantity) FROM pos_sales ps
+                              JOIN pos_sale_items i ON i.sale_id=ps.id AND i.spa_id=ps.spa_id
+                              WHERE ps.spa_id=%s AND ps.created_at >= %s AND ps.created_at < %s{pos_filter}
+                                AND i.item_type='product'),0) AS retail_cost,
                     COALESCE((SELECT SUM(ps.tax_amount) FROM pos_sales ps
                               WHERE ps.spa_id=%s AND ps.created_at >= %s AND ps.created_at < %s{pos_filter}),0) AS pos_tax,
                     COALESCE((SELECT SUM(ps.tip_amount) FROM pos_sales ps
                               WHERE ps.spa_id=%s AND ps.created_at >= %s AND ps.created_at < %s{pos_filter}),0) AS tips""",
-                pos_args + pos_args + pos_args)
+                pos_args + pos_args + pos_args + pos_args)
             pos_totals = {k: float(v or 0) for k,v in pos_totals.items()}
         # profit only makes sense for a whole month of the whole spa: payroll is monthly
         exp_rows = [] if (therapist_id is not None or customer_id is not None or service_id is not None) \
@@ -2418,12 +2422,13 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                 "therapist_id": therapist_id, "customer_id": customer_id, "service_id": service_id, "revenue": float(rev),
                 "plan_sales": float(plan_sales), "plan_dues": float(pending["v"]), "plan_dues_count": int(pending["n"]),
                 "paid_by_plan": float(paid_by_plan),
-                "retail_sales": float(pos_totals["retail_sales"]), "pos_tax": float(pos_totals["pos_tax"]),
-                "tips": float(pos_totals["tips"]),
+                "retail_sales": float(pos_totals["retail_sales"]), "retail_cost": float(pos_totals["retail_cost"]),
+                "retail_gross_margin": float(pos_totals["retail_sales"] - pos_totals["retail_cost"]),
+                "pos_tax": float(pos_totals["pos_tax"]), "tips": float(pos_totals["tips"]),
                 "collected": float(rev - paid_by_plan + plan_sales + pos_totals["retail_sales"] + pos_totals["pos_tax"] + pos_totals["tips"]), "plan_lines": plan_rows,
                 "payroll": None if pay is None else float(pay),
                 "expenses": float(exp_total), "expense_lines": exp_rows, "by_method": by_method,
-                "profit": None if pay is None else float(rev - paid_by_plan + plan_sales + pos_totals["retail_sales"] + pos_totals["tips"] - pay - exp_total),
+                "profit": None if pay is None else float(rev - paid_by_plan + plan_sales + pos_totals["retail_sales"] + pos_totals["tips"] - pos_totals["retail_cost"] - pay - exp_total),
                 "services_count": len(lines), "minutes": sum(r["duration_min"] for r in lines), "new_customers": new_c, "by_status": by_status,
                 "by_service": sorted((out(v) for v in by_service.values()), key=lambda x: -x["revenue"]),
                 "by_therapist": therapists, "lines": lines}
