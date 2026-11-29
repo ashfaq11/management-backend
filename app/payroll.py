@@ -69,6 +69,49 @@ def generated_at() -> dt.datetime:
 
 
 
+def pos_invoice_pdf(sale: dict, items: list[dict], tenders: list[dict], business: str) -> bytes:
+    """Branded POS tax invoice with immutable line snapshots and split-tender summary."""
+    d = _Pdf(business, "POS Invoice", sale.get("invoice_number") or f"INV-{sale['id']:06d}",
+             subtitle="TAX INVOICE")
+    customer = sale.get("customer") or "Walk-in customer"
+    phone = sale.get("phone") or ""
+    created = str(sale.get("created_at") or "")[:16].replace("T", " ")
+    d.text(f"<b>Customer:</b> {customer}" + (f" &nbsp; <b>Phone:</b> {phone}" if phone else ""))
+    d.text(f"<b>Invoice date:</b> {created} &nbsp; <b>GSTIN:</b> {sale.get('gstin') or '—'}", muted=True)
+    if sale.get("spa_address"):
+        d.text(str(sale["spa_address"]), muted=True)
+    rows = [["Item", "Qty", "Unit price", "Discount", "Tax", "Line total"]]
+    for x in items:
+        rows.append([
+            str(x.get("description") or "Item"),
+            str(x.get("quantity") or 1),
+            f"₹{float(x.get('unit_price') or 0):,.2f}",
+            f"₹{float(x.get('discount_amount') or 0):,.2f}",
+            f"₹{float(x.get('tax_amount') or 0):,.2f}",
+            f"₹{float(x.get('line_total') or 0):,.2f}",
+        ])
+    if len(rows) == 1:
+        rows.append(["—", "—", "—", "—", "—", "—"])
+    d.heading("Items and services")
+    d.table(rows, [166, 38, 78, 76, 65, 100], numeric=5)
+    d.heading("Invoice summary")
+    totals = [
+        ["Subtotal", f"₹{float(sale.get('subtotal') or 0):,.2f}"],
+        ["Discount", f"− ₹{float(sale.get('discount') or 0):,.2f}"],
+        [f"Tax ({float(sale.get('tax_rate') or 0):g}%)", f"₹{float(sale.get('tax_amount') or 0):,.2f}"],
+        ["Tip / gratuity", f"₹{float(sale.get('tip_amount') or 0):,.2f}"],
+        ["TOTAL PAID", f"₹{float(sale.get('total') or 0):,.2f}"],
+    ]
+    d.table([["Description", "Amount"], *totals], [365, 158], numeric=1, total=True)
+    if tenders:
+        d.heading("Payment received")
+        d.table([["Method", "Amount"]] + [[str(x["method"]).replace("_", " ").title(),
+                                           f"₹{float(x.get('amount') or 0):,.2f}"] for x in tenders],
+                 [365, 158], numeric=1)
+    d.text("Thank you for visiting. Please retain this invoice for your records.", muted=True)
+    return d.build()
+
+
 def plan_receipt_pdf(p: dict, business: str) -> bytes:
     """PDF receipt for a paid membership-plan purchase."""
     import base64
