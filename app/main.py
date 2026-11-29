@@ -1735,11 +1735,17 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                     raise HTTPException(409, "This appointment already has a POS invoice")
                 appointment_due = money(payment_due(t, appointment, u["spa"]))
 
-            if customer_id is not None and not t.one("SELECT id FROM customers WHERE id=%s AND spa_id=%s FOR UPDATE",
-                                                     (customer_id, u["spa"])):
-                raise HTTPException(404, "Customer not found")
             if b.packages and customer_id is None:
                 raise HTTPException(422, "Choose a customer before selling a membership")
+            if customer_id is None:
+                walkin_phone = f"WALKIN-{u['spa']}"
+                walkin = t.one("SELECT id FROM customers WHERE spa_id=%s AND phone=%s FOR UPDATE",
+                               (u["spa"], walkin_phone))
+                customer_id = walkin["id"] if walkin else t.insert(
+                    "INSERT INTO customers(spa_id,name,phone,notes) VALUES(%s,'Walk-in customer',%s,'POS walk-in profile')",
+                    (u["spa"], walkin_phone))
+            elif not t.one("SELECT id FROM customers WHERE id=%s AND spa_id=%s FOR UPDATE", (customer_id, u["spa"])):
+                raise HTTPException(404, "Customer not found")
 
             cart = []
             if appointment:
@@ -2360,7 +2366,8 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
         if therapist_id is None and service_id is None:
             for r in db.all(f"""SELECT p.method, SUM(p.amount - COALESCE((SELECT SUM(rf.amount) FROM payment_refunds rf
                                                                    WHERE rf.payment_id=p.id),0)) AS v
-                                FROM payments p WHERE p.spa_id=%s AND p.received_at >= %s AND p.received_at < %s
+                                FROM payments p WHERE p.spa_id=%s AND p.appointment_id IS NOT NULL
+                                  AND p.received_at >= %s AND p.received_at < %s
                                 {"AND p.customer_id=%s" if customer_id is not None else ""} GROUP BY 1""",
                             (u["spa"], lo, hi, *cargs)):
                 bump(r["method"], "services", r["v"])
@@ -2371,6 +2378,17 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                                 AND EXISTS (SELECT 1 FROM plan_redemptions r
                                             WHERE r.appointment_id=a.id AND r.reversed_at IS NULL)""", args)["v"]
         paid_by_plan = payroll.money(by_plan)
+        pos_totals = {"retail_sales": 0.0, "pos_tax": 0.0, "tips": 0.0}
+        if therapist_id is None and service_id is None:
+            pos_filter = " AND ps.customer_id=%s" if customer_id is not None else ""
+            pos_args = (u["spa"], lo, hi, *cargs)
+            pos_totals = db.one(f"""SELECT
+                    COALESCE(SUM(i.line_total-i.tax_amount) FILTER (WHERE i.item_type='product'),0) AS retail_sales,
+                    COALESCE(SUM(i.tax_amount),0) AS pos_tax,
+                    COALESCE(SUM(DISTINCT ps.tip_amount),0) AS tips
+                FROM pos_sales ps LEFT JOIN pos_sale_items i ON i.sale_id=ps.id AND i.spa_id=ps.spa_id
+                WHERE ps.spa_id=%s AND ps.created_at >= %s AND ps.created_at < %s{pos_filter}""", pos_args)
+            pos_totals = {k: float(v or 0) for k,v in pos_totals.items()}
         # profit only makes sense for a whole month of the whole spa: payroll is monthly
         exp_rows = [] if (therapist_id is not None or customer_id is not None or service_id is not None) \
             else expenses_in(db, u["spa"], lo, hi)
@@ -2395,10 +2413,12 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                 "therapist_id": therapist_id, "customer_id": customer_id, "service_id": service_id, "revenue": float(rev),
                 "plan_sales": float(plan_sales), "plan_dues": float(pending["v"]), "plan_dues_count": int(pending["n"]),
                 "paid_by_plan": float(paid_by_plan),
-                "collected": float(rev - paid_by_plan + plan_sales), "plan_lines": plan_rows,
+                "retail_sales": float(pos_totals["retail_sales"]), "pos_tax": float(pos_totals["pos_tax"]),
+                "tips": float(pos_totals["tips"]),
+                "collected": float(rev - paid_by_plan + plan_sales + pos_totals["retail_sales"] + pos_totals["pos_tax"] + pos_totals["tips"]), "plan_lines": plan_rows,
                 "payroll": None if pay is None else float(pay),
                 "expenses": float(exp_total), "expense_lines": exp_rows, "by_method": by_method,
-                "profit": None if pay is None else float(rev - paid_by_plan + plan_sales - pay - exp_total),
+                "profit": None if pay is None else float(rev - paid_by_plan + plan_sales + pos_totals["retail_sales"] + pos_totals["tips"] - pay - exp_total),
                 "services_count": len(lines), "minutes": sum(r["duration_min"] for r in lines), "new_customers": new_c, "by_status": by_status,
                 "by_service": sorted((out(v) for v in by_service.values()), key=lambda x: -x["revenue"]),
                 "by_therapist": therapists, "lines": lines}
