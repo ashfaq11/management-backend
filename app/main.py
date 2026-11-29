@@ -177,6 +177,9 @@ class PastSession(BaseModel):
     used_on: dt.date
     amount: float = Field(gt=0, le=100000)
     note: Optional[str] = Field(default=None, max_length=200)
+    therapist_id: Optional[int] = None  # with service_id: saved as a completed visit in the history
+    service_id: Optional[int] = None
+    time: Optional[str] = Field(default=None, pattern=r"^\d{2}:\d{2}$")
 
 
 class PastPlanIn(BaseModel):
@@ -827,6 +830,35 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                WHERE p.customer_id=%s AND p.spa_id=%s ORDER BY p.received_at DESC, p.id DESC""", (cid, u["spa"]))
         return c
 
+    def record_past_visit(t, cid: int, pid: int, unit: str, x: "PastSession", u):
+        """An earlier visit on a membership. With therapist and service it becomes a real completed appointment
+        (shows in the visit history and therapist reports) paid from the membership; otherwise a usage note."""
+        if x.used_on > dt.date.today():
+            raise HTTPException(422, "A visit date cannot be in the future")
+        note = (x.note or "").strip() or None
+        if not (x.therapist_id and x.service_id):
+            t.run("INSERT INTO plan_past_usage(plan_id,spa_id,used_on,amount,note) VALUES(%s,%s,%s,%s,%s)",
+                  (pid, u["spa"], x.used_on, x.amount, note))
+            return
+        th = t.one("SELECT id FROM therapists WHERE id=%s AND spa_id=%s", (x.therapist_id, u["spa"]))
+        sv = t.one("SELECT * FROM services WHERE id=%s AND spa_id=%s", (x.service_id, u["spa"]))
+        if not th or not sv:
+            raise HTTPException(404, "Therapist or service not found")
+        minutes = int(round(x.amount * 60)) if unit == "hours" else int(sv["duration_min"])
+        start = dt.datetime.combine(x.used_on, dt.time.fromisoformat(x.time or "10:00"))
+        try:
+            aid = t.insert("""INSERT INTO appointments(customer_id,therapist_id,service_id,start_at,duration_min,price,notes,
+                                                       spa_id,status)
+                              VALUES(%s,%s,%s,%s,%s,%s,%s,%s,'completed')""",
+                           (cid, th["id"], sv["id"], start, max(minutes, 5), sv["price"],
+                            ("Old records" + (f" · {note}" if note else "")), u["spa"]))
+        except Exception as e:  # noqa: BLE001 -- the therapist-overlap rule
+            if "overlap" in str(e).lower() or "exclu" in str(e).lower():
+                raise HTTPException(409, f"{x.used_on} {start:%H:%M}: the therapist already has a visit then; pick another time")
+            raise
+        t.insert("""INSERT INTO plan_redemptions(plan_id,appointment_id,spa_id,amount,unit,at_booking,created_by)
+                    VALUES(%s,%s,%s,%s,%s,false,%s)""", (pid, aid, u["spa"], x.amount, unit, u["id"]))
+
     @app.post("/api/customers/{cid}/plans/import", status_code=201)
     def import_plan(cid: int, b: PastPlanIn, u=Depends(admin)):
         with db.tx() as t:
@@ -859,8 +891,7 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                 t.run("INSERT INTO plan_past_usage(plan_id,spa_id,used_on,amount,note) VALUES(%s,%s,%s,%s,%s)",
                       (pid, u["spa"], b.purchased_on, b.used_before, "Used before entry (no dates)"))
             for x in b.sessions:
-                t.run("INSERT INTO plan_past_usage(plan_id,spa_id,used_on,amount,note) VALUES(%s,%s,%s,%s,%s)",
-                      (pid, u["spa"], x.used_on, x.amount, (x.note or "").strip() or None))
+                record_past_visit(t, cid, pid, ptype, x, u)
             return {"id": pid, "balance": round(total - used, 2)}
 
     @app.post("/api/customers/{cid}/plans/{pid}/past-sessions", status_code=201)
@@ -877,8 +908,7 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
             for x in b:
                 if x.used_on > dt.date.today():
                     raise HTTPException(422, "A session date cannot be in the future")
-                t.run("INSERT INTO plan_past_usage(plan_id,spa_id,used_on,amount,note) VALUES(%s,%s,%s,%s,%s)",
-                      (pid, u["spa"], x.used_on, x.amount, (x.note or "").strip() or None))
+                record_past_visit(t, cid, pid, p["plan_type"], x, u)
             t.run("UPDATE customer_plans SET balance=balance-%s WHERE id=%s", (used, pid))
             return {"balance": round(float(p["balance"]) - used, 2)}
 
