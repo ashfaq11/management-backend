@@ -892,6 +892,11 @@ COMMENT ON COLUMN product_stock_movements.quantity_delta IS 'Positive quantity a
 COMMENT ON COLUMN product_stock_movements.reference IS 'Optional invoice or external reference for the movement.';
 COMMENT ON COLUMN payments.pos_sale_id IS 'POS invoice whose tender this payment records; appointment_id is populated only for the service-balance allocation.';
 
+-- ======== 033_pos_item_cost.sql ========
+ALTER TABLE pos_sale_items
+  ADD COLUMN cost_price NUMERIC(12,2) NOT NULL DEFAULT 0 CHECK (cost_price >= 0);
+COMMENT ON COLUMN pos_sale_items.cost_price IS 'Unit cost captured at checkout; used to calculate retail cost of goods sold and gross margin.';
+
 -- ======== migration bookkeeping (same table app/migrate.py uses) ========
 CREATE TABLE IF NOT EXISTS schema_migrations(
   version TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now());
@@ -927,5 +932,6 @@ INSERT INTO schema_migrations(version) VALUES
   ('029_past_membership.sql'),
   ('030_past_usage_comments.sql'),
   ('031_spa_name_not_unique.sql'),
-  ('032_pos_checkout.sql')
+  ('032_pos_checkout.sql'),
+  ('033_pos_item_cost.sql')
 ON CONFLICT DO NOTHING;
