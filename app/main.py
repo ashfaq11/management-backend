@@ -1679,6 +1679,7 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                              AND r.reversed_at IS NULL ORDER BY r.created_at DESC,r.id DESC LIMIT 1
                          ) red ON TRUE
                          WHERE a.customer_id=%s AND a.spa_id=%s AND a.status IN ('booked','completed')
+                           AND NOT EXISTS (SELECT 1 FROM pos_sales ps WHERE ps.appointment_id=a.id AND ps.spa_id=a.spa_id)
                          ORDER BY a.start_at DESC LIMIT 100""", (customer_id, u["spa"]))
 
     def pos_invoice_response(sale_id: int, u):
