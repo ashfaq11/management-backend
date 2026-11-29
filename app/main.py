@@ -1522,7 +1522,7 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                         raise HTTPException(422, "Payments can only be collected when completing an appointment")
                     if not b.collect_method:
                         raise HTTPException(422, "Choose a payment method")
-                    if b.plan_type or held:
+                    if b.plan_type:
                         raise HTTPException(409, "Choose either a membership deduction or a direct payment, not both")
                     due = payment_due(t, a, u["spa"])
                     if float(b.collect_amount) - due > 0.005:
