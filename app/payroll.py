@@ -111,7 +111,7 @@ def plan_receipt_pdf(p: dict, business: str) -> bytes:
         brand.append(Paragraph(escape(str(p["spa_address"])), small))
     if p.get("gstin"):
         brand.append(Paragraph("GSTIN: " + escape(str(p["gstin"])), small))
-    header = Table([[logo or "", brand, Paragraph("PLAN PURCHASE<br/>RECEIPT", title)]],
+    header = Table([[logo or "", brand, Paragraph(p.get("receipt_title") or "PLAN PURCHASE<br/>RECEIPT", title)]],
                    colWidths=[56, 180, 123])
     header.setStyle(TableStyle([
         ("VALIGN", (0,0), (-1,-1), "MIDDLE"), ("LEFTPADDING", (0,0), (-1,-1), 0),
@@ -139,7 +139,7 @@ def plan_receipt_pdf(p: dict, business: str) -> bytes:
         ["Plan name", str(p.get("name") or "Membership plan")],
         ["Plan type", unit.title()],
         ["Purchased amount", (f"{float(p.get('purchased_amount') or 0):,.2f} " + ("hrs" if p.get("plan_type") == "hours" else "₹"))],
-        ["Balance remaining", (f"{float(p.get('balance') or 0):,.2f} " + ("hrs" if p.get("plan_type") == "hours" else "₹"))],
+        [("Top-up amount" if p.get("receipt_kind") == "topup" else "Balance remaining"), (f"{float(p.get('balance') or 0):,.2f} " + ("hrs" if p.get("plan_type") == "hours" else "₹"))],
         ["Valid until", str(p.get("expires_on") or "No expiry")[:10]],
         ["Payment method", str(p.get("payment_method") or "—").replace("_", " ").title()],
     ]
