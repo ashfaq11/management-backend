@@ -2379,7 +2379,7 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                                 AND EXISTS (SELECT 1 FROM plan_redemptions r
                                             WHERE r.appointment_id=a.id AND r.reversed_at IS NULL)""", args)["v"]
         paid_by_plan = payroll.money(by_plan)
-        pos_totals = {"retail_sales": 0.0, "retail_cost": 0.0, "pos_tax": 0.0, "tips": 0.0}
+        pos_totals = {"retail_sales": payroll.money(0), "retail_cost": payroll.money(0), "pos_tax": payroll.money(0), "tips": payroll.money(0)}
         if therapist_id is None and service_id is None:
             pos_filter = " AND ps.customer_id=%s" if customer_id is not None else ""
             pos_args = (u["spa"], lo, hi, *cargs)
@@ -2397,7 +2397,7 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                     COALESCE((SELECT SUM(ps.tip_amount) FROM pos_sales ps
                               WHERE ps.spa_id=%s AND ps.created_at >= %s AND ps.created_at < %s{pos_filter}),0) AS tips""",
                 pos_args + pos_args + pos_args + pos_args)
-            pos_totals = {k: float(v or 0) for k,v in pos_totals.items()}
+            pos_totals = {k: payroll.money(v or 0) for k, v in pos_totals.items()}
         # profit only makes sense for a whole month of the whole spa: payroll is monthly
         exp_rows = [] if (therapist_id is not None or customer_id is not None or service_id is not None) \
             else expenses_in(db, u["spa"], lo, hi)
