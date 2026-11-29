@@ -532,6 +532,9 @@ class TestPOS(Base):
         self.assertTrue(any(x["invoice_number"] == invoice["invoice_number"] for x in refreshed_customer["payments"]))
         settlement = self.c.get(f"/api/payments/settlement?received_on={spa_today()}", headers=self.h).json()
         self.assertEqual(settlement["gross"], 3691.0)
+        summary = self.c.get("/api/reports/summary?month=2026-11", headers=self.h).json()
+        self.assertEqual((summary["retail_sales"], summary["retail_cost"], summary["retail_gross_margin"]),
+                         (540.0, 200.0, 340.0))
 
     def test_pos_checkout_rolls_back_stock_and_appointment_when_tender_or_stock_fails(self):
         t, service, customer = self.seed()
