@@ -112,7 +112,7 @@ def plan_receipt_pdf(p: dict, business: str) -> bytes:
     if p.get("gstin"):
         brand.append(Paragraph("GSTIN: " + escape(str(p["gstin"])), small))
     header = Table([[logo or "", brand, Paragraph("PLAN PURCHASE<br/>RECEIPT", title)]],
-                   colWidths=[58, 190, 120])
+                   colWidths=[56, 180, 123])
     header.setStyle(TableStyle([
         ("VALIGN", (0,0), (-1,-1), "MIDDLE"), ("LEFTPADDING", (0,0), (-1,-1), 0),
         ("RIGHTPADDING", (0,0), (-1,-1), 5), ("BOTTOMPADDING", (0,0), (-1,-1), 10),
