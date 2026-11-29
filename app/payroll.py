@@ -71,15 +71,18 @@ def generated_at() -> dt.datetime:
 
 def pos_invoice_pdf(sale: dict, items: list[dict], tenders: list[dict], business: str) -> bytes:
     """Branded POS tax invoice with immutable line snapshots and split-tender summary."""
+    from xml.sax.saxutils import escape
+
     d = _Pdf(business, "POS Invoice", sale.get("invoice_number") or f"INV-{sale['id']:06d}",
              subtitle="TAX INVOICE")
-    customer = sale.get("customer") or "Walk-in customer"
-    phone = sale.get("phone") or ""
-    created = str(sale.get("created_at") or "")[:16].replace("T", " ")
+    customer = escape(str(sale.get("customer") or "Walk-in customer"))
+    phone = escape(str(sale.get("phone") or ""))
+    gstin = escape(str(sale.get("gstin") or "—"))
+    created = escape(str(sale.get("created_at") or "")[:16].replace("T", " "))
     d.text(f"<b>Customer:</b> {customer}" + (f" &nbsp; <b>Phone:</b> {phone}" if phone else ""))
-    d.text(f"<b>Invoice date:</b> {created} &nbsp; <b>GSTIN:</b> {sale.get('gstin') or '—'}", muted=True)
+    d.text(f"<b>Invoice date:</b> {created} &nbsp; <b>GSTIN:</b> {gstin}", muted=True)
     if sale.get("spa_address"):
-        d.text(str(sale["spa_address"]), muted=True)
+        d.text(escape(str(sale["spa_address"])), muted=True)
     rows = [["Item", "Qty", "Unit price", "Discount", "Tax", "Line total"]]
     for x in items:
         rows.append([
