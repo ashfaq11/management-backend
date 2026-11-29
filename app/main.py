@@ -2383,11 +2383,15 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
             pos_filter = " AND ps.customer_id=%s" if customer_id is not None else ""
             pos_args = (u["spa"], lo, hi, *cargs)
             pos_totals = db.one(f"""SELECT
-                    COALESCE(SUM(i.line_total-i.tax_amount) FILTER (WHERE i.item_type='product'),0) AS retail_sales,
-                    COALESCE(SUM(i.tax_amount),0) AS pos_tax,
-                    COALESCE(SUM(DISTINCT ps.tip_amount),0) AS tips
-                FROM pos_sales ps LEFT JOIN pos_sale_items i ON i.sale_id=ps.id AND i.spa_id=ps.spa_id
-                WHERE ps.spa_id=%s AND ps.created_at >= %s AND ps.created_at < %s{pos_filter}""", pos_args)
+                    COALESCE((SELECT SUM(i.line_total-i.tax_amount) FROM pos_sales ps
+                              JOIN pos_sale_items i ON i.sale_id=ps.id AND i.spa_id=ps.spa_id
+                              WHERE ps.spa_id=%s AND ps.created_at >= %s AND ps.created_at < %s{pos_filter}
+                                AND i.item_type='product'),0) AS retail_sales,
+                    COALESCE((SELECT SUM(ps.tax_amount) FROM pos_sales ps
+                              WHERE ps.spa_id=%s AND ps.created_at >= %s AND ps.created_at < %s{pos_filter}),0) AS pos_tax,
+                    COALESCE((SELECT SUM(ps.tip_amount) FROM pos_sales ps
+                              WHERE ps.spa_id=%s AND ps.created_at >= %s AND ps.created_at < %s{pos_filter}),0) AS tips""",
+                pos_args + pos_args + pos_args)
             pos_totals = {k: float(v or 0) for k,v in pos_totals.items()}
         # profit only makes sense for a whole month of the whole spa: payroll is monthly
         exp_rows = [] if (therapist_id is not None or customer_id is not None or service_id is not None) \
