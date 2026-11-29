@@ -838,6 +838,11 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                    SELECT SUM(amount) AS amount FROM payment_refunds WHERE payment_id=p.id AND spa_id=p.spa_id
                ) r ON TRUE
                WHERE p.customer_id=%s AND p.spa_id=%s ORDER BY p.received_at DESC, p.id DESC""", (cid, u["spa"]))
+        # money paid for memberships (bought / old records) -- shown with the visit payments
+        c["plan_payments"] = db.all(
+            """SELECT id, name, plan_type, purchased_amount, price_paid, payment_method, paid_at, created_at, imported
+               FROM customer_plans WHERE customer_id=%s AND spa_id=%s AND COALESCE(price_paid,0) > 0
+               ORDER BY COALESCE(paid_at, created_at) DESC, id DESC""", (cid, u["spa"]))
         return c
 
     def record_past_visit(t, cid: int, pid: int, unit: str, x: "PastSession", u):
