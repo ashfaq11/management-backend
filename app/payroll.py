@@ -119,7 +119,7 @@ def plan_receipt_pdf(p: dict, business: str) -> bytes:
         ("LINEBELOW", (0,0), (-1,-1), 0.8, line),
     ]))
     story += [header, Spacer(1, 12)]
-    receipt_no = f"MEM-{int(p['id']):06d}"
+    receipt_no = p.get("receipt_number") or "MEM-{:06d}".format(int(p.get("id")))
     paid_on = str(p.get("paid_at") or p.get("created_at") or "")[:16].replace("T", " ")
     story.append(Table([
         [Paragraph("RECEIPT NUMBER", label), Paragraph("PAYMENT DATE", label)],
