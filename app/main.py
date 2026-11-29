@@ -860,12 +860,12 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
         # money paid for memberships (bought / old records) -- shown with the visit payments
         c["plan_payments"] = db.all(
             """SELECT id, name, plan_type, purchased_amount, price_paid, payment_method, paid_at, created_at,
-                      imported, 'plan' AS receipt_kind, NULL::text AS note
+                      imported, 'plan' AS receipt_kind, NULL::text AS note, NULL::int AS plan_id
                FROM customer_plans WHERE customer_id=%s AND spa_id=%s AND COALESCE(price_paid,0) > 0
                UNION ALL
                SELECT x.id, 'Top-up · ' || p.name AS name, p.plan_type, x.amount AS purchased_amount,
                       x.price_paid, x.payment_method, x.paid_at, x.created_at, false AS imported,
-                      'topup' AS receipt_kind, x.note
+                      'topup' AS receipt_kind, x.note, p.id AS plan_id
                FROM plan_topups x JOIN customer_plans p ON p.id=x.plan_id AND p.spa_id=x.spa_id
                WHERE p.customer_id=%s AND x.spa_id=%s AND COALESCE(x.price_paid,0) > 0
                ORDER BY COALESCE(paid_at, created_at) DESC, id DESC""",
