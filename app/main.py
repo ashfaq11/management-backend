@@ -813,6 +813,16 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                    FROM payments pm WHERE pm.appointment_id=a.id AND pm.spa_id=a.spa_id
                ) pay ON TRUE
                WHERE a.customer_id=%s AND a.spa_id=%s ORDER BY a.start_at DESC""", (cid, u["spa"]))
+        # earlier visits entered as usage notes (old records, no therapist) appear in the visit history too
+        old = db.all("""SELECT -x.id AS id, x.used_on::timestamp AS start_at, COALESCE(x.note, 'Earlier visit') AS service,
+                               '—' AS therapist, CASE WHEN p.plan_type='hours' THEN (x.amount*60)::int ELSE NULL END AS duration_min,
+                               0 AS price, 'completed' AS status, p.name AS plan_name, x.amount AS plan_deducted,
+                               p.plan_type AS plan_unit, NULL AS plan_reversed_at, 0 AS paid_amount, 0 AS balance_due,
+                               'prepaid' AS payment_status, true AS old_record
+                        FROM plan_past_usage x JOIN customer_plans p ON p.id=x.plan_id
+                        WHERE p.customer_id=%s AND x.spa_id=%s""", (cid, u["spa"]))
+        if old:
+            c["appointments"] = sorted(c["appointments"] + old, key=lambda r: str(r["start_at"]), reverse=True)
         c["plans"] = db.all(
             """SELECT p.*, COALESCE((SELECT SUM(r.amount) FROM plan_redemptions r
                                       WHERE r.plan_id=p.id AND r.reversed_at IS NULL),0) AS used_amount,
