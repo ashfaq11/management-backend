@@ -564,6 +564,24 @@ class TestPOS(Base):
         self.assertEqual(self.c.get("/api/products", headers=self.h).json()[0]["stock_qty"], 1.0)
         self.assertEqual(self.c.get("/api/appointments?date=2026-11-21", headers=self.h).json()[0]["status"], "booked")
 
+    def test_membership_pos_refund_is_blocked_until_balance_can_be_reversed(self):
+        customer = self.post("/api/customers", name="Member Refund", phone="9991234567").json()["id"]
+        package = self.post("/api/plan-packages", name="Refundable 5 Hours", plan_type="hours",
+                            amount=5, price=1200, validity_days=30).json()["id"]
+        sale = self.post("/api/pos/checkout", customer_id=customer,
+                         packages=[{"package_id": package}],
+                         payments=[{"amount": 1200, "method": "cash"}])
+        self.assertEqual(sale.status_code, 201, sale.text)
+        payment_id = sale.json()["payment_ids"][0]
+        refund = self.c.post(f"/api/payments/{payment_id}/refunds",
+                             json={"amount": 1200, "reason": "Membership refund"}, headers=self.h)
+        self.assertEqual(refund.status_code, 409, refund.text)
+        detail = self.c.get(f"/api/customers/{customer}", headers=self.h).json()
+        self.assertEqual(detail["plans"][0]["balance"], 5.0)
+        settlement = self.c.get(f"/api/payments/settlement?received_on={spa_today()}", headers=self.h).json()
+        self.assertEqual((settlement["gross"], settlement["refunds"], settlement["net"]),
+                         (1200.0, 0.0, 1200.0))
+
     def test_split_tender_refunds_reconcile_to_net_settlement(self):
         product = self.post("/api/products", name="Refund test oil", sku="REF-1", price=300,
                             cost_price=100, stock_qty=4).json()["id"]
@@ -627,6 +645,14 @@ class TestTenancy(Base):
                                              "payments":[{"amount":100,"method":"cash"}]})
         self.assertEqual(foreign_checkout.status_code, 404)
         self.assertEqual(self.c.get("/api/products", headers=h2).json(), [])
+        sale1 = self.post("/api/pos/checkout", products=[{"product_id":product1,"quantity":1}],
+                          payments=[{"amount":100,"method":"cash"}])
+        self.assertEqual(sale1.status_code, 201, sale1.text)
+        foreign_sale_id = sale1.json()["id"]
+        foreign_payment_id = sale1.json()["payment_ids"][0]
+        self.assertEqual(self.c.get(f"/api/pos/sales/{foreign_sale_id}/invoice", headers=h2).status_code, 404)
+        self.assertEqual(self.c.post(f"/api/payments/{foreign_payment_id}/refunds",
+                                     json={"amount":10,"reason":"cross tenant"}, headers=h2).status_code, 404)
         # the lotus admin sees only its own logins
         self.assertEqual({u["username"] for u in self.c.get("/api/users", headers=h2).json()}, {"lotus"})
         # superadmin picks a spa with the header
