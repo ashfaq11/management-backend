@@ -901,8 +901,8 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                 WHERE p.customer_id=%s AND p.spa_id=%s ORDER BY p.received_at DESC, p.id DESC""", (cid, u["spa"]))
         # money paid for memberships (bought / old records) -- shown with the visit payments
         c["plan_payments"] = db.all(
-            """SELECT id, name, plan_type, purchased_amount, price_paid, payment_method, paid_at, created_at,
-                      imported, 'plan' AS receipt_kind, NULL::text AS note, NULL::int AS plan_id
+            """SELECT * FROM (SELECT id, name, plan_type, purchased_amount, price_paid, payment_method, paid_at, created_at,
+                      imported, 'plan' AS receipt_kind, NULL::text AS note, NULL::bigint AS plan_id
                FROM customer_plans WHERE customer_id=%s AND spa_id=%s AND (COALESCE(price_paid,0) > 0 OR paid_at IS NOT NULL)
                UNION ALL
                SELECT x.id, 'Top-up · ' || p.name AS name, p.plan_type, x.amount AS purchased_amount,
@@ -910,7 +910,7 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                       'topup' AS receipt_kind, x.note, p.id AS plan_id
                FROM plan_topups x JOIN customer_plans p ON p.id=x.plan_id AND p.spa_id=x.spa_id
                WHERE p.customer_id=%s AND x.spa_id=%s AND (COALESCE(x.price_paid,0) > 0 OR x.paid_at IS NOT NULL)
-               ORDER BY COALESCE(paid_at, created_at) DESC, id DESC""",
+               ) m ORDER BY COALESCE(paid_at, created_at) DESC, id DESC""",
             (cid, u["spa"], cid, u["spa"]))
         return c
 
@@ -2425,10 +2425,10 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                 "retail_sales": float(pos_totals["retail_sales"]), "retail_cost": float(pos_totals["retail_cost"]),
                 "retail_gross_margin": float(pos_totals["retail_sales"] - pos_totals["retail_cost"]),
                 "pos_tax": float(pos_totals["pos_tax"]), "tips": float(pos_totals["tips"]),
-                "collected": float(rev - paid_by_plan + plan_sales + pos_totals["retail_sales"] + pos_totals["pos_tax"] + pos_totals["tips"]), "plan_lines": plan_rows,
+                "collected": float(rev) - float(paid_by_plan) + float(plan_sales) + float(pos_totals["retail_sales"]) + float(pos_totals["pos_tax"]) + float(pos_totals["tips"]), "plan_lines": plan_rows,
                 "payroll": None if pay is None else float(pay),
                 "expenses": float(exp_total), "expense_lines": exp_rows, "by_method": by_method,
-                "profit": None if pay is None else float(rev - paid_by_plan + plan_sales + pos_totals["retail_sales"] + pos_totals["tips"] - pos_totals["retail_cost"] - pay - exp_total),
+                "profit": None if pay is None else (float(rev) - float(paid_by_plan) + float(plan_sales) + float(pos_totals["retail_sales"]) + float(pos_totals["tips"]) - float(pos_totals["retail_cost"]) - float(pay) - float(exp_total)),
                 "services_count": len(lines), "minutes": sum(r["duration_min"] for r in lines), "new_customers": new_c, "by_status": by_status,
                 "by_service": sorted((out(v) for v in by_service.values()), key=lambda x: -x["revenue"]),
                 "by_therapist": therapists, "lines": lines}
