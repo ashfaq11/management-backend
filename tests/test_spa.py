@@ -621,7 +621,7 @@ class TestTenancy(Base):
 
     def test_spas_are_isolated(self):
         sa = self.sa()
-        self.seed()
+        t1, sv1, cust1 = self.seed()
         r = self.c.post("/api/spas", json={"name": "Lotus", "admin_username": "lotus", "admin_password": "lotus12345"},
                         headers=sa)
         self.assertEqual(r.status_code, 201, r.text)
@@ -635,7 +635,6 @@ class TestTenancy(Base):
         cid1 = self.c.get("/api/customers", headers=self.h).json()[0]["id"]
         self.assertEqual(self.c.get(f"/api/customers/{cid1}", headers=h2).status_code, 404)
         # Resource IDs from another tenant must not be usable through POS endpoints.
-        t1, sv1, cust1 = self.seed()
         product1 = self.post("/api/products", name="Tenant one product", sku="TEN-1", price=100, stock_qty=2).json()["id"]
         self.post("/api/appointments", customer_id=cust1, therapist_id=t1, service_id=sv1,
                   start_at="2026-11-25T10:00")
