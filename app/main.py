@@ -2398,6 +2398,33 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                               WHERE ps.spa_id=%s AND ps.created_at >= %s AND ps.created_at < %s{pos_filter}),0) AS tips""",
                 pos_args + pos_args + pos_args + pos_args)
             pos_totals = {k: payroll.money(v or 0) for k, v in pos_totals.items()}
+            product_method_filter = ""
+            product_method_args = ()
+            if method:
+                if method in ("cash", "upi", "card", "bank_transfer", "other"):
+                    product_method_filter = """ AND EXISTS (
+                        SELECT 1 FROM payments pp WHERE pp.pos_sale_id=ps.id AND pp.spa_id=ps.spa_id
+                          AND pp.method=%s)"""
+                    product_method_args = (method,)
+                else:
+                    product_method_filter = " AND FALSE"
+            product_lines = db.all(f"""SELECT i.description AS product,
+                        COALESCE(SUM(i.quantity),0) AS quantity,
+                        COALESCE(SUM(i.line_total-i.tax_amount),0) AS revenue,
+                        COALESCE(SUM(i.cost_price*i.quantity),0) AS cost
+                    FROM pos_sales ps
+                    JOIN pos_sale_items i ON i.sale_id=ps.id AND i.spa_id=ps.spa_id
+                    WHERE ps.spa_id=%s AND ps.created_at >= %s AND ps.created_at < %s{pos_filter}
+                      AND i.item_type='product'{product_method_filter}
+                    GROUP BY i.description ORDER BY revenue DESC, i.description""",
+                (*pos_args, *product_method_args))
+            product_lines = [{**x, "quantity": float(x["quantity"] or 0),
+                              "revenue": float(payroll.money(x["revenue"] or 0)),
+                              "cost": float(payroll.money(x["cost"] or 0)),
+                              "gross_margin": float(payroll.money(x["revenue"] or 0) - payroll.money(x["cost"] or 0))}
+                           for x in product_lines]
+        else:
+            product_lines = []
         # profit only makes sense for a whole month of the whole spa: payroll is monthly
         exp_rows = [] if (therapist_id is not None or customer_id is not None or service_id is not None) \
             else expenses_in(db, u["spa"], lo, hi)
@@ -2424,6 +2451,7 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                 "paid_by_plan": float(paid_by_plan),
                 "retail_sales": float(pos_totals["retail_sales"]), "retail_cost": float(pos_totals["retail_cost"]),
                 "retail_gross_margin": float(pos_totals["retail_sales"] - pos_totals["retail_cost"]),
+                "product_lines": product_lines,
                 "pos_tax": float(pos_totals["pos_tax"]), "tips": float(pos_totals["tips"]),
                 "collected": float(rev) - float(paid_by_plan) + float(plan_sales) + float(pos_totals["retail_sales"]) + float(pos_totals["pos_tax"]) + float(pos_totals["tips"]), "plan_lines": plan_rows,
                 "payroll": None if pay is None else float(pay),
