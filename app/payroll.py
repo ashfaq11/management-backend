@@ -77,10 +77,13 @@ def pos_invoice_pdf(sale: dict, items: list[dict], tenders: list[dict], business
              subtitle="TAX INVOICE")
     customer = escape(str(sale.get("customer") or "Walk-in customer"))
     phone = escape(str(sale.get("phone") or ""))
-    gstin = escape(str(sale.get("gstin") or "—"))
+    gstin = str(sale.get("gstin") or "").strip()
     created = escape(str(sale.get("created_at") or "")[:16].replace("T", " "))
     d.text(f"<b>Customer:</b> {customer}" + (f" &nbsp; <b>Phone:</b> {phone}" if phone else ""))
-    d.text(f"<b>Invoice date:</b> {created} &nbsp; <b>GSTIN:</b> {gstin}", muted=True)
+    invoice_details = f"<b>Invoice date:</b> {created}"
+    if gstin:
+        invoice_details += f" &nbsp; <b>GSTIN:</b> {escape(gstin)}"
+    d.text(invoice_details, muted=True)
     if sale.get("spa_address"):
         d.text(escape(str(sale["spa_address"])), muted=True)
     rows = [["Item", "Qty", "Unit price", "Discount", "Tax", "Line total"]]
