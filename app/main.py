@@ -3160,13 +3160,13 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
         return ticket
 
     def ticket_payload(ticket, include_contact=False):
-        spa = db.one("SELECT name,contact_phone,contact_email,owner_name FROM spas WHERE id=%s", (ticket["spa_id"],))
+        spa = db.one("SELECT name,contact_phone,contact_email,owner_name,owner_phone FROM spas WHERE id=%s", (ticket["spa_id"],))
         creator = db.one("SELECT username FROM users WHERE id=%s", (ticket["created_by"],))
         payload = {**ticket, "spa_name": spa["name"] if spa else None,
                    "requester": creator["username"] if creator else "Former user"}
         if include_contact and spa:
             payload.update({"contact_phone": spa["contact_phone"], "contact_email": spa["contact_email"],
-                            "owner_name": spa["owner_name"]})
+                            "owner_name": spa["owner_name"], "owner_phone": spa["owner_phone"]})
         payload["messages"] = db.all(
             """SELECT m.id,m.sender_id,m.sender_role,m.message,m.created_at,u.username AS sender
                FROM support_ticket_messages m LEFT JOIN users u ON u.id=m.sender_id
@@ -3178,7 +3178,7 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
         if u["role"] == "superadmin":
             where, args = (" WHERE t.status=%s", (status,)) if status else ("", ())
             return db.all(
-                """SELECT t.*,p.name AS spa_name,usr.username AS requester,p.contact_phone,p.contact_email
+                """SELECT t.*,p.name AS spa_name,usr.username AS requester,p.contact_phone,p.contact_email,p.owner_name,p.owner_phone
                    FROM support_tickets t JOIN spas p ON p.id=t.spa_id
                    LEFT JOIN users usr ON usr.id=t.created_by""" + where +
                 " ORDER BY CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END,t.updated_at DESC",
