@@ -3236,7 +3236,7 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                 raise HTTPException(422, "Assignee must be an active superadmin")
         db.run(
             """UPDATE support_tickets SET status=%s,priority=COALESCE(%s,priority),resolution=%s,
-                       assigned_to=%s,resolved_at=CASE WHEN %s='resolved' THEN COALESCE(resolved_at,now())
+                       assigned_to=COALESCE(%s,assigned_to),resolved_at=CASE WHEN %s='resolved' THEN COALESCE(resolved_at,now())
                                                        WHEN %s IN ('open','in_progress','waiting_on_user') THEN NULL
                                                        ELSE resolved_at END,
                        updated_at=now() WHERE id=%s""",
