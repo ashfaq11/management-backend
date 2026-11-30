@@ -453,7 +453,8 @@ def report_pdf(r: dict, business: str) -> bytes:
         filters.append({"plan": "Paid from plan", "unpaid": "Unpaid"}.get(r["method"], METHODS.get(r["method"], r["method"])))
     d = _Pdf(business, "Revenue report", period_label(r.get("month"), r.get("from"), r.get("to")),
              " / ".join(filters) or "All therapists")
-    tiles = [("Service revenue", f"₹{amt(r['revenue'])}"), ("Services done", str(r["services_count"])),
+    tiles = [("Service revenue", f"₹{amt(r['revenue'])}"), ("Product Revenue", f"₹{amt(r.get('retail_sales', 0))}"),
+             ("Services done", str(r["services_count"])),
              ("Service time", f"{r.get('minutes', 0) // 60} h" + (f" {r.get('minutes', 0) % 60} min" if r.get('minutes', 0) % 60 else ""))]
     if r.get("therapist_id") is None:
         tiles.append(("New customers", str(r["new_customers"])))
@@ -485,6 +486,16 @@ def report_pdf(r: dict, business: str) -> bytes:
     rows += [[x["service"], x["count"], x.get("minutes", ""), amt(x["revenue"])] for x in r["by_service"]]
     rows.append(["Total", r["services_count"], r.get("minutes", ""), amt(r["revenue"])])
     d.table(rows, [283, 70, 80, 90], numeric=3, total=True)
+
+    if "product_lines" in r:
+        d.heading("Product sales")
+        rows = [["Product", "Quantity", "Product Revenue (₹)", "Cost (₹)", "Gross margin (₹)"]]
+        rows += [[x["product"], x["quantity"], amt(x["revenue"]), amt(x["cost"]), amt(x["gross_margin"])]
+                 for x in r["product_lines"]] or [["-", "-", "-", "-", "-"]]
+        rows.append(["Total", sum(float(x["quantity"]) for x in r["product_lines"]),
+                     amt(r.get("retail_sales", 0)), amt(r.get("retail_cost", 0)),
+                     amt(r.get("retail_gross_margin", 0))])
+        d.table(rows, [185, 65, 100, 85, 100], numeric=4, total=True)
 
     d.heading("By therapist")
     rows, bold = [["Therapist / service", "Done", "Minutes", "Amount (₹)"]], []
@@ -738,7 +749,9 @@ def report_xlsx(r: dict, business: str) -> bytes:
     rows += [["Revenue (completed services)", float(r["revenue"])], ["Services done", r["services_count"]],
              ["Service minutes", r.get("minutes", 0)], ["New customers", r["new_customers"]]]
     if "plan_sales" in r:
-        rows += [["Plan sales", r["plan_sales"]], ["Services paid from plans", r["paid_by_plan"]],
+        rows += [["Product Revenue", r.get("retail_sales", 0)], ["Product cost", r.get("retail_cost", 0)],
+                 ["Product gross margin", r.get("retail_gross_margin", 0)],
+                 ["Plan sales", r["plan_sales"]], ["Services paid from plans", r["paid_by_plan"]],
                  ["Money collected", r["collected"]]]
     if "expense_lines" in r:
         rows.append(["Expenses", r["expenses"]])
@@ -759,6 +772,16 @@ def report_xlsx(r: dict, business: str) -> bytes:
         th.append([t["therapist"], "", t["count"], t.get("minutes", 0), float(t["revenue"])])
         th += [["", x["service"], x["count"], x.get("minutes", 0), float(x["revenue"])] for x in t["services"]]
     sheet(wb.create_sheet(), "By therapist", ["Therapist", "Service", "Done", "Minutes", "Amount"], th, money_cols=(5,))
+
+    if "product_lines" in r:
+        products = [[x["product"], float(x["quantity"]), float(x["revenue"]), float(x["cost"]), float(x["gross_margin"])]
+                    for x in r["product_lines"]]
+        sheet(wb.create_sheet(), "Product sales",
+              ["Product", "Quantity sold", "Product Revenue", "Cost", "Gross margin"], products,
+              money_cols=(3, 4, 5),
+              total=["Total", sum(float(x["quantity"]) for x in r["product_lines"]),
+                     float(r.get("retail_sales", 0)), float(r.get("retail_cost", 0)),
+                     float(r.get("retail_gross_margin", 0))])
 
     if r.get("plan_lines") is not None:
         pl = [[str(x["at"])[:16], x["customer"], x["plan"], "Top-up" if x["kind"] == "topup" else "New",
