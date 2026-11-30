@@ -11,7 +11,9 @@ services:
     depends_on: { db: { condition: service_healthy } }
     environment:
       PG_DSN: postgresql://spa:spa@db:5432/spa
+      # local development only: change these for anything reachable from a network
       ADMIN_PASSWORD: admin12345
+      SUPERADMIN_PASSWORD: super12345
       SPA_CORS_ORIGINS: http://localhost:4200
     ports: ["8080:8080"]
 volumes:

@@ -521,10 +521,15 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
     has_superadmin = db.one("SELECT EXISTS(SELECT 1 FROM users WHERE role='superadmin') AS present")["present"]
     username_taken = db.one("SELECT EXISTS(SELECT 1 FROM users WHERE lower(username)=lower(%s)) AS present",
                             (superadmin_user,))["present"]
-    if not has_superadmin and not username_taken:
-        superadmin_password = os.environ.get("SUPERADMIN_PASSWORD")
-        if not superadmin_password:
-            raise RuntimeError("SUPERADMIN_PASSWORD must be configured before creating the superadmin account")
+    superadmin_password = os.environ.get("SUPERADMIN_PASSWORD")
+    if not has_superadmin and not username_taken and not superadmin_password:
+        # A superadmin is optional for running a spa, so never refuse to start (that would take existing
+        # installs down on upgrade). Skip seeding it and say how to enable it.
+        import logging
+        logging.getLogger("spa").warning(
+            "No superadmin account exists and SUPERADMIN_PASSWORD is not set: skipping superadmin creation. "
+            "Set SUPERADMIN_PASSWORD (and optionally SUPERADMIN_USER) and restart to create one.")
+    elif not has_superadmin and not username_taken:
         db.run("""INSERT INTO users(username,password_hash,role,spa_id)
                   SELECT %s,%s,'superadmin',NULL WHERE NOT EXISTS (SELECT 1 FROM users WHERE role='superadmin')
                   AND NOT EXISTS (SELECT 1 FROM users WHERE lower(username)=lower(%s))""",

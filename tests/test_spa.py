@@ -488,6 +488,59 @@ class TestPostgres(Base):
         with self.assertRaises(ValueError):
             create_app(DSN, "x; drop table users")
 
+    def _fresh_app(self, env):
+        """create_app on a new schema with exactly these bootstrap variables (others removed); returns (app, schema)."""
+        schema = "t_" + uuid.uuid4().hex[:12]
+        self.addCleanup(self._drop_schema, schema)
+        with patch.dict(os.environ, env):
+            for k in ("ADMIN_PASSWORD", "SUPERADMIN_PASSWORD", "SUPERADMIN_USER"):
+                if k not in env:
+                    os.environ.pop(k, None)
+            app = create_app(DSN, schema)
+        self.addCleanup(app.state.db.close)
+        return app, schema
+
+    @staticmethod
+    def _drop_schema(schema):
+        with psycopg.connect(DSN, autocommit=True) as c:
+            c.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
+
+    def test_starts_without_superadmin_password(self):
+        with self.assertLogs("spa", level="WARNING") as logs:
+            app, _ = self._fresh_app({"ADMIN_PASSWORD": "TestAdmin!2345"})
+        self.assertTrue(any("SUPERADMIN_PASSWORD" in m for m in logs.output))
+        roles = [r["role"] for r in app.state.db.all("SELECT role FROM users ORDER BY id")]
+        self.assertEqual(roles, ["admin"])
+        c = TestClient(app)
+        self.assertEqual(c.get("/api/health").json(), {"ok": True})
+        self.assertEqual(c.post("/api/auth/login", json={"username": "admin", "password": "TestAdmin!2345"}).status_code, 200)
+
+    def test_existing_install_without_superadmin_restarts(self):
+        # an install created before superadmins existed, upgraded with an env file that lacks SUPERADMIN_PASSWORD
+        app, schema = self._fresh_app({"ADMIN_PASSWORD": "TestAdmin!2345"})
+        app.state.db.close()
+        with patch.dict(os.environ, {}):
+            for k in ("ADMIN_PASSWORD", "SUPERADMIN_PASSWORD"):
+                os.environ.pop(k, None)
+            again = create_app(DSN, schema)
+        self.addCleanup(again.state.db.close)
+        self.assertEqual(again.state.db.one("SELECT COUNT(*) AS n FROM users WHERE role='superadmin'")["n"], 0)
+
+    def test_superadmin_seeded_later_when_password_added(self):
+        app, schema = self._fresh_app({"ADMIN_PASSWORD": "TestAdmin!2345"})
+        app.state.db.close()
+        with patch.dict(os.environ, {"SUPERADMIN_PASSWORD": "TestSuper!2345"}):
+            os.environ.pop("ADMIN_PASSWORD", None)
+            again = create_app(DSN, schema)
+        self.addCleanup(again.state.db.close)
+        r = TestClient(again).post("/api/auth/login", json={"username": "superadmin", "password": "TestSuper!2345"})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["role"], "superadmin")
+
+    def test_empty_database_still_requires_admin_password(self):
+        with self.assertRaises(RuntimeError):
+            self._fresh_app({"SUPERADMIN_PASSWORD": "TestSuper!2345"})
+
 
 
 class TestPOS(Base):
