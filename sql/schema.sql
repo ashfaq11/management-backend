@@ -788,7 +788,6 @@ COMMENT ON COLUMN plan_past_usage.created_at IS 'When it was entered in the app.
 -- Two different businesses may share a name (e.g. two "Serenity Spa"s in different cities); spas are told apart by id.
 DROP INDEX IF EXISTS spas_name_key;
 
-
 -- ======== 032_pos_checkout.sql ========
 -- POS catalogue, invoices and a unified payment source for appointment and walk-in checkout.
 CREATE TABLE products (
@@ -893,6 +892,7 @@ COMMENT ON COLUMN product_stock_movements.reference IS 'Optional invoice or exte
 COMMENT ON COLUMN payments.pos_sale_id IS 'POS invoice whose tender this payment records; appointment_id is populated only for the service-balance allocation.';
 
 -- ======== 033_pos_item_cost.sql ========
+-- Snapshot product cost on each invoice line so gross margin remains reproducible after catalogue edits.
 ALTER TABLE pos_sale_items
   ADD COLUMN cost_price NUMERIC(12,2) NOT NULL DEFAULT 0 CHECK (cost_price >= 0);
 COMMENT ON COLUMN pos_sale_items.cost_price IS 'Unit cost captured at checkout; used to calculate retail cost of goods sold and gross margin.';
