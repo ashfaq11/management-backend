@@ -1343,8 +1343,21 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                                   JOIN shifts sh ON sh.id=a.shift_id AND sh.spa_id=a.spa_id AND sh.is_active
                                   WHERE a.spa_id=%s AND a.day_of_week=((EXTRACT(ISODOW FROM CURRENT_DATE)::int)-1)
                                   ORDER BY sh.start_time, lower(t.name)""", (u["spa"],))
+        team_performance = db.all("""SELECT t.id AS therapist_id, t.name AS therapist,
+                                             COUNT(a.id) FILTER (WHERE a.status='booked') AS booked,
+                                             COUNT(a.id) FILTER (WHERE a.status='completed') AS completed,
+                                             COUNT(a.id) FILTER (WHERE a.status='cancelled') AS cancelled,
+                                             COUNT(a.id) FILTER (WHERE a.status='no_show') AS no_show,
+                                             COALESCE(SUM(a.price) FILTER (WHERE a.status='completed'),0) AS revenue
+                                      FROM therapists t
+                                      LEFT JOIN appointments a ON a.therapist_id=t.id AND a.spa_id=t.spa_id
+                                           AND a.start_at::date=CURRENT_DATE
+                                      WHERE t.spa_id=%s AND t.is_active
+                                      GROUP BY t.id, t.name
+                                      HAVING COUNT(a.id) > 0
+                                      ORDER BY revenue DESC, completed DESC, lower(t.name)""", (u["spa"],))
         return {"date": db.one("SELECT CURRENT_DATE AS day")["day"], "today": today_row,
-                "today_shifts": today_shifts,
+                "today_shifts": today_shifts, "team_performance": team_performance,
                 "collections": {"gross": float(collections["gross"]), "refunds": float(collections["refunds"]),
                                 "net": float(collections["gross"]-collections["refunds"])},
                 "customers_today": customers_today, "total_customers": total_customers,
