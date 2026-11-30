@@ -10,6 +10,7 @@ import psycopg
 from fastapi.testclient import TestClient
 
 from app.main import create_app
+from unittest.mock import patch
 
 DSN = os.environ.get("TEST_PG_DSN")  # e.g. postgresql://spa:spa@localhost:5432/spa (needs CREATE SCHEMA rights)
 
@@ -22,9 +23,10 @@ def spa_today() -> str:
 class Base(unittest.TestCase):
     def setUp(self):
         self.schema = "t_" + uuid.uuid4().hex[:12]  # every test gets its own throwaway schema
-        self.app = create_app(DSN, self.schema)
+        with patch.dict(os.environ, {"ADMIN_PASSWORD": "TestAdmin!2345", "SUPERADMIN_PASSWORD": "TestSuper!2345"}):
+            self.app = create_app(DSN, self.schema)
         self.c = TestClient(self.app)
-        tok = self.c.post("/api/auth/login", json={"username": "admin", "password": "admin12345"}).json()["token"]
+        tok = self.c.post("/api/auth/login", json={"username": "admin", "password": "TestAdmin!2345"}).json()["token"]
         self.h = {"Authorization": f"Bearer {tok}"}
         raw = self.c.post
         n = iter(range(1, 10_000))
@@ -420,7 +422,7 @@ class TestPostgres(Base):
 
     def test_username_is_case_insensitive(self):
         self.assertEqual(self.post("/api/users", username="ADMIN", password="whatever123").status_code, 409)
-        r = self.c.post("/api/auth/login", json={"username": "Admin", "password": "admin12345"})
+        r = self.c.post("/api/auth/login", json={"username": "Admin", "password": "TestAdmin!2345"})
         self.assertEqual(r.status_code, 200)
 
     def test_service_name_unique_ignoring_case(self):
@@ -469,7 +471,8 @@ class TestPostgres(Base):
         from app.migrate import migrate
         self.assertEqual(migrate(DSN, self.schema), [])  # already applied
         other = "t_" + uuid.uuid4().hex[:12]
-        app2 = create_app(DSN, other)
+        with patch.dict(os.environ, {"ADMIN_PASSWORD": "TestAdmin!2345", "SUPERADMIN_PASSWORD": "TestSuper!2345"}):
+            app2 = create_app(DSN, other)
         try:
             self.seed()
             self.assertEqual(app2.state.db.one("SELECT COUNT(*) AS n FROM customers")["n"], 0)
@@ -561,6 +564,45 @@ class TestPOS(Base):
         self.assertEqual(self.c.get("/api/products", headers=self.h).json()[0]["stock_qty"], 1.0)
         self.assertEqual(self.c.get("/api/appointments?date=2026-11-21", headers=self.h).json()[0]["status"], "booked")
 
+    def test_membership_pos_refund_is_blocked_until_balance_can_be_reversed(self):
+        customer = self.post("/api/customers", name="Member Refund", phone="9991234567").json()["id"]
+        package = self.post("/api/plan-packages", name="Refundable 5 Hours", plan_type="hours",
+                            amount=5, price=1200, validity_days=30).json()["id"]
+        sale = self.post("/api/pos/checkout", customer_id=customer,
+                         packages=[{"package_id": package}],
+                         payments=[{"amount": 1200, "method": "cash"}])
+        self.assertEqual(sale.status_code, 201, sale.text)
+        payment_id = sale.json()["payment_ids"][0]
+        refund = self.c.post(f"/api/payments/{payment_id}/refunds",
+                             json={"amount": 1200, "reason": "Membership refund"}, headers=self.h)
+        self.assertEqual(refund.status_code, 409, refund.text)
+        detail = self.c.get(f"/api/customers/{customer}", headers=self.h).json()
+        self.assertEqual(detail["plans"][0]["balance"], 5.0)
+        settlement = self.c.get(f"/api/payments/settlement?received_on={spa_today()}", headers=self.h).json()
+        self.assertEqual((settlement["gross"], settlement["refunds"], settlement["net"]),
+                         (1200.0, 0.0, 1200.0))
+
+    def test_split_tender_refunds_reconcile_to_net_settlement(self):
+        product = self.post("/api/products", name="Refund test oil", sku="REF-1", price=300,
+                            cost_price=100, stock_qty=4).json()["id"]
+        sale = self.post("/api/pos/checkout", products=[{"product_id": product, "quantity": 1}],
+                         payments=[{"amount": 100, "method": "cash"},
+                                   {"amount": 200, "method": "upi"}])
+        self.assertEqual(sale.status_code, 201, sale.text)
+        payment_ids = sale.json()["payment_ids"]
+        self.assertEqual(len(payment_ids), 2)
+        first = self.c.post(f"/api/payments/{payment_ids[0]}/refunds",
+                            json={"amount": 40, "reason": "Customer return"}, headers=self.h)
+        second = self.c.post(f"/api/payments/{payment_ids[1]}/refunds",
+                             json={"amount": 60, "reason": "Customer return"}, headers=self.h)
+        self.assertEqual((first.status_code, second.status_code), (201, 201))
+        over = self.c.post(f"/api/payments/{payment_ids[0]}/refunds",
+                           json={"amount": 61, "reason": "Over refund"}, headers=self.h)
+        self.assertEqual(over.status_code, 409)
+        settlement = self.c.get(f"/api/payments/settlement?received_on={spa_today()}", headers=self.h).json()
+        self.assertEqual((settlement["gross"], settlement["refunds"], settlement["net"]),
+                         (300.0, 100.0, 200.0))
+
     def test_pos_products_are_tenant_scoped_and_stock_cannot_go_negative(self):
         product = self.post("/api/products", name="Cream", price=150, stock_qty=2).json()["id"]
         adjust = self.c.post(f"/api/products/{product}/stock",
@@ -574,12 +616,12 @@ if __name__ == "__main__":
 
 class TestTenancy(Base):
     def sa(self):
-        tok = self.c.post("/api/auth/login", json={"username": "superadmin", "password": "superadmin123"}).json()["token"]
+        tok = self.c.post("/api/auth/login", json={"username": "superadmin", "password": "TestSuper!2345"}).json()["token"]
         return {"Authorization": f"Bearer {tok}"}
 
     def test_spas_are_isolated(self):
         sa = self.sa()
-        self.seed()
+        t1, sv1, cust1 = self.seed()
         r = self.c.post("/api/spas", json={"name": "Lotus", "admin_username": "lotus", "admin_password": "lotus12345"},
                         headers=sa)
         self.assertEqual(r.status_code, 201, r.text)
@@ -592,6 +634,24 @@ class TestTenancy(Base):
         self.assertEqual(self.c.post("/api/customers", json={"name": "R", "phone": "9990001111"}, headers=h2).status_code, 201)
         cid1 = self.c.get("/api/customers", headers=self.h).json()[0]["id"]
         self.assertEqual(self.c.get(f"/api/customers/{cid1}", headers=h2).status_code, 404)
+        # Resource IDs from another tenant must not be usable through POS endpoints.
+        product1 = self.post("/api/products", name="Tenant one product", sku="TEN-1", price=100, stock_qty=2).json()["id"]
+        self.post("/api/appointments", customer_id=cust1, therapist_id=t1, service_id=sv1,
+                  start_at="2026-11-25T10:00")
+        self.assertEqual(self.c.get(f"/api/pos/appointments?customer_id={cust1}", headers=h2).status_code, 404)
+        foreign_checkout = self.c.post("/api/pos/checkout", headers=h2,
+                                       json={"products":[{"product_id":product1,"quantity":1}],
+                                             "payments":[{"amount":100,"method":"cash"}]})
+        self.assertEqual(foreign_checkout.status_code, 404)
+        self.assertEqual(self.c.get("/api/products", headers=h2).json(), [])
+        sale1 = self.post("/api/pos/checkout", products=[{"product_id":product1,"quantity":1}],
+                          payments=[{"amount":100,"method":"cash"}])
+        self.assertEqual(sale1.status_code, 201, sale1.text)
+        foreign_sale_id = sale1.json()["id"]
+        foreign_payment_id = sale1.json()["payment_ids"][0]
+        self.assertEqual(self.c.get(f"/api/pos/sales/{foreign_sale_id}/invoice", headers=h2).status_code, 404)
+        self.assertEqual(self.c.post(f"/api/payments/{foreign_payment_id}/refunds",
+                                     json={"amount":10,"reason":"cross tenant"}, headers=h2).status_code, 404)
         # the lotus admin sees only its own logins
         self.assertEqual({u["username"] for u in self.c.get("/api/users", headers=h2).json()}, {"lotus"})
         # superadmin picks a spa with the header
@@ -800,7 +860,7 @@ class TestCustomerPlans(Base):
         self.assertEqual(self.customer(c)["appointments"][0]["status"], "booked")
 
     def test_plan_is_tenant_scoped(self):
-        sa = self.c.post("/api/auth/login", json={"username": "superadmin", "password": "superadmin123"}).json()["token"]
+        sa = self.c.post("/api/auth/login", json={"username": "superadmin", "password": "TestSuper!2345"}).json()["token"]
         sa_headers = {"Authorization": f"Bearer {sa}"}
         _, _, c = self.seed()
         r = self.c.post("/api/spas", json={"name": "Lotus", "admin_username": "lotus", "admin_password": "lotus12345"},
