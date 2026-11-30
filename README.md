@@ -8,7 +8,7 @@ The web UI lives in the separate `management-ui` (Angular) repo.
 docker compose up --build            # Postgres 16 + API on http://localhost:8080  (docs at /docs)
 # or, with your own Postgres:
 pip install -r requirements.txt
-PG_DSN=postgresql://spa:spa@localhost:5432/spa ADMIN_PASSWORD='choose-one' python -m app
+PG_DSN=postgresql://spa:spa@localhost:5432/spa ADMIN_PASSWORD='choose-one' SUPERADMIN_PASSWORD='choose-another' python -m app
 # tests (each test gets a throw-away schema; without TEST_PG_DSN they are skipped)
 TEST_PG_DSN=postgresql://spa:spa@localhost:5432/spa python -m unittest discover -s tests -t .
 ```
@@ -19,7 +19,8 @@ TEST_PG_DSN=postgresql://spa:spa@localhost:5432/spa python -m unittest discover 
 | `SPA_PG_SCHEMA` | `spa` | schema that holds every table, so the app can share a database with others |
 | `SPA_TZ` | `Asia/Kolkata` | the spa's time zone: timestamps are shown in it and "this month" follows it |
 | `PG_POOL_MAX` | `10` | max pooled connections |
-| `ADMIN_USER` / `ADMIN_PASSWORD` | `admin` / `admin12345` | seeded when there are no users - change it |
+| `ADMIN_USER` / `ADMIN_PASSWORD` | `admin` / *(required on an empty database)* | first spa admin, seeded when there are no users; the API will not start on an empty database without it |
+| `SUPERADMIN_USER` / `SUPERADMIN_PASSWORD` | `superadmin` / *(optional)* | platform owner (spas, plans, support desk), seeded when no superadmin exists; without a password the API starts and logs a warning instead |
 | `SPA_NAME` | `Serenity Spa` | business name on payslips |
 | `SPA_CORS_ORIGINS` | `http://localhost:4200` | comma-separated UI origins allowed to call the API |
 | `HOST` / `PORT` | `0.0.0.0` / `8080` | listen address |

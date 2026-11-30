@@ -18,6 +18,8 @@ if [ ! -f /opt/spa/env ]; then
   cat > /opt/spa/env <<EOF
 ADMIN_USER=admin
 ADMIN_PASSWORD=$(rand 20)
+SUPERADMIN_USER=superadmin
+SUPERADMIN_PASSWORD=$(rand 20)
 SPA_NAME=${SPA_NAME:-Serenity Spa}
 SPA_CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:4200}
 PG_DSN=${PG_DSN:-postgresql://spa:${PGPW}@spa-pg:5432/spa}
