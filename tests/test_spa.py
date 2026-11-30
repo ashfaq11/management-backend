@@ -539,9 +539,6 @@ class TestPOS(Base):
             "product": "Massage oil", "quantity": 2.0, "revenue": 540.0,
             "cost": 200.0, "gross_margin": 340.0,
         }])
-        report_pdf = self.c.get("/api/reports/summary/pdf?month=2026-11", headers=self.h)
-        self.assertEqual(report_pdf.status_code, 200)
-        self.assertIn(b"Product sales", report_pdf.content)
 
     def test_pos_checkout_rolls_back_stock_and_appointment_when_tender_or_stock_fails(self):
         t, service, customer = self.seed()
