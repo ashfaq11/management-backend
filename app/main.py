@@ -508,18 +508,27 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
     # The first spa (created by migration 004) takes SPA_NAME until a superadmin renames it.
     db.run("UPDATE spas SET name=%s WHERE id=(SELECT min(id) FROM spas) AND name='My Spa'",
            (os.environ.get("SPA_NAME", "Serenity Spa"),))
-    # first start only; atomic, so several processes starting together create exactly one admin
-    db.run("""INSERT INTO users(username,password_hash,role,spa_id)
-              SELECT %s,%s,'admin',(SELECT min(id) FROM spas) WHERE NOT EXISTS (SELECT 1 FROM users)""",
-           (os.environ.get("ADMIN_USER", "admin"),
-            security.hash_password(os.environ.get("ADMIN_PASSWORD", "admin12345"))))
-    # and one superadmin, who creates spas and their admins
-    db.run("""INSERT INTO users(username,password_hash,role,spa_id)
-              SELECT %s,%s,'superadmin',NULL WHERE NOT EXISTS (SELECT 1 FROM users WHERE role='superadmin')
-              AND NOT EXISTS (SELECT 1 FROM users WHERE lower(username)=lower(%s))""",
-           (os.environ.get("SUPERADMIN_USER", "superadmin"),
-            security.hash_password(os.environ.get("SUPERADMIN_PASSWORD", "superadmin123")),
-            os.environ.get("SUPERADMIN_USER", "superadmin")))
+    # Never create bootstrap accounts with public, predictable fallback passwords.
+    # Existing installations keep working without bootstrap secrets once accounts exist.
+    admin_password = os.environ.get("ADMIN_PASSWORD")
+    if not db.one("SELECT EXISTS(SELECT 1 FROM users) AS present")["present"]:
+        if not admin_password:
+            raise RuntimeError("ADMIN_PASSWORD must be configured before creating the initial admin account")
+        db.run("""INSERT INTO users(username,password_hash,role,spa_id)
+                  SELECT %s,%s,'admin',(SELECT min(id) FROM spas) WHERE NOT EXISTS (SELECT 1 FROM users)""",
+               (os.environ.get("ADMIN_USER", "admin"), security.hash_password(admin_password)))
+    superadmin_user = os.environ.get("SUPERADMIN_USER", "superadmin")
+    has_superadmin = db.one("SELECT EXISTS(SELECT 1 FROM users WHERE role='superadmin') AS present")["present"]
+    username_taken = db.one("SELECT EXISTS(SELECT 1 FROM users WHERE lower(username)=lower(%s)) AS present",
+                            (superadmin_user,))["present"]
+    if not has_superadmin and not username_taken:
+        superadmin_password = os.environ.get("SUPERADMIN_PASSWORD")
+        if not superadmin_password:
+            raise RuntimeError("SUPERADMIN_PASSWORD must be configured before creating the superadmin account")
+        db.run("""INSERT INTO users(username,password_hash,role,spa_id)
+                  SELECT %s,%s,'superadmin',NULL WHERE NOT EXISTS (SELECT 1 FROM users WHERE role='superadmin')
+                  AND NOT EXISTS (SELECT 1 FROM users WHERE lower(username)=lower(%s))""",
+               (superadmin_user, security.hash_password(superadmin_password), superadmin_user))
 
     @asynccontextmanager
     async def lifespan(_app):
