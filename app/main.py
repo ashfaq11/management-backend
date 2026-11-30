@@ -2383,41 +2383,41 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
         if therapist_id is None and service_id is None:
             pos_filter = " AND ps.customer_id=%s" if customer_id is not None else ""
             pos_args = (u["spa"], lo, hi, *cargs)
+            pos_method_filter = ""
+            pos_method_args = ()
+            if method:
+                if method in ("cash", "upi", "card", "bank_transfer", "other"):
+                    pos_method_filter = """ AND EXISTS (
+                        SELECT 1 FROM payments pp WHERE pp.pos_sale_id=ps.id AND pp.spa_id=ps.spa_id
+                          AND pp.method=%s)"""
+                    pos_method_args = (method,)
+                else:
+                    pos_method_filter = " AND FALSE"
             pos_totals = db.one(f"""SELECT
                     COALESCE((SELECT SUM(i.line_total-i.tax_amount) FROM pos_sales ps
                               JOIN pos_sale_items i ON i.sale_id=ps.id AND i.spa_id=ps.spa_id
-                              WHERE ps.spa_id=%s AND ps.created_at >= %s AND ps.created_at < %s{pos_filter}
+                              WHERE ps.spa_id=%s AND ps.created_at >= %s AND ps.created_at < %s{pos_filter}{pos_method_filter}
                                 AND i.item_type='product'),0) AS retail_sales,
                     COALESCE((SELECT SUM(i.cost_price*i.quantity) FROM pos_sales ps
                               JOIN pos_sale_items i ON i.sale_id=ps.id AND i.spa_id=ps.spa_id
-                              WHERE ps.spa_id=%s AND ps.created_at >= %s AND ps.created_at < %s{pos_filter}
+                              WHERE ps.spa_id=%s AND ps.created_at >= %s AND ps.created_at < %s{pos_filter}{pos_method_filter}
                                 AND i.item_type='product'),0) AS retail_cost,
                     COALESCE((SELECT SUM(ps.tax_amount) FROM pos_sales ps
-                              WHERE ps.spa_id=%s AND ps.created_at >= %s AND ps.created_at < %s{pos_filter}),0) AS pos_tax,
+                              WHERE ps.spa_id=%s AND ps.created_at >= %s AND ps.created_at < %s{pos_filter}{pos_method_filter}),0) AS pos_tax,
                     COALESCE((SELECT SUM(ps.tip_amount) FROM pos_sales ps
-                              WHERE ps.spa_id=%s AND ps.created_at >= %s AND ps.created_at < %s{pos_filter}),0) AS tips""",
-                pos_args + pos_args + pos_args + pos_args)
+                              WHERE ps.spa_id=%s AND ps.created_at >= %s AND ps.created_at < %s{pos_filter}{pos_method_filter}),0) AS tips""",
+                (pos_args + pos_method_args) * 4)
             pos_totals = {k: payroll.money(v or 0) for k, v in pos_totals.items()}
-            product_method_filter = ""
-            product_method_args = ()
-            if method:
-                if method in ("cash", "upi", "card", "bank_transfer", "other"):
-                    product_method_filter = """ AND EXISTS (
-                        SELECT 1 FROM payments pp WHERE pp.pos_sale_id=ps.id AND pp.spa_id=ps.spa_id
-                          AND pp.method=%s)"""
-                    product_method_args = (method,)
-                else:
-                    product_method_filter = " AND FALSE"
             product_lines = db.all(f"""SELECT i.description AS product,
                         COALESCE(SUM(i.quantity),0) AS quantity,
                         COALESCE(SUM(i.line_total-i.tax_amount),0) AS revenue,
                         COALESCE(SUM(i.cost_price*i.quantity),0) AS cost
                     FROM pos_sales ps
                     JOIN pos_sale_items i ON i.sale_id=ps.id AND i.spa_id=ps.spa_id
-                    WHERE ps.spa_id=%s AND ps.created_at >= %s AND ps.created_at < %s{pos_filter}
-                      AND i.item_type='product'{product_method_filter}
+                    WHERE ps.spa_id=%s AND ps.created_at >= %s AND ps.created_at < %s{pos_filter}{pos_method_filter}
+                      AND i.item_type='product'
                     GROUP BY i.description ORDER BY revenue DESC, i.description""",
-                (*pos_args, *product_method_args))
+                (pos_args + pos_method_args))
             product_lines = [{**x, "quantity": float(x["quantity"] or 0),
                               "revenue": float(payroll.money(x["revenue"] or 0)),
                               "cost": float(payroll.money(x["cost"] or 0)),
