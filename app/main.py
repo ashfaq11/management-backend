@@ -1996,6 +1996,12 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
             p = t.one("SELECT * FROM payments WHERE id=%s AND spa_id=%s FOR UPDATE", (pid, u["spa"]))
             if not p:
                 raise HTTPException(404, "Payment not found")
+            # A POS invoice can create a live membership balance. A generic payment
+            # refund must not silently leave that membership usable after refund.
+            if p.get("pos_sale_id") and t.one("""SELECT 1 FROM pos_sale_items
+                                                  WHERE sale_id=%s AND spa_id=%s AND item_type='membership'
+                                                  LIMIT 1""", (p["pos_sale_id"], u["spa"])):
+                raise HTTPException(409, "This invoice contains a membership. Membership cancellation and balance reversal must be completed before refunding it.")
             refunded = t.one("SELECT COALESCE(SUM(amount),0) AS total FROM payment_refunds WHERE payment_id=%s AND spa_id=%s",
                              (pid, u["spa"]))["total"]
             remaining = round(float(p["amount"])-float(refunded), 2)
