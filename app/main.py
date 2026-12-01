@@ -3123,7 +3123,7 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                                                 WHERE x.spa_id=st.spa_id AND x.therapist_id=st.id)
                             ), attendance AS (
                               SELECT sc.therapist_id, COUNT(*) AS scheduled,
-                                     COALESCE(SUM(CASE WHEN ab.half_day THEN 0.5 ELSE 1 END),0) AS away
+                                     COALESCE(SUM(CASE WHEN ab.id IS NULL THEN 0 WHEN ab.half_day THEN 0.5 ELSE 1 END),0) AS away
                               FROM sched sc LEFT JOIN therapist_absences ab
                                 ON ab.spa_id=%s AND ab.therapist_id=sc.therapist_id
                                AND ab.on_date=sc.day AND ab.on_date <= CURRENT_DATE GROUP BY sc.therapist_id
