@@ -1,5 +1,6 @@
 import os
 import re
+from contextvars import ContextVar
 from contextlib import contextmanager
 
 import psycopg
@@ -11,6 +12,7 @@ from .migrate import migrate
 
 _IDENT = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
 _TZ = re.compile(r"^[A-Za-z0-9_/+\-]{1,64}$")
+_REQUEST_CONNECTION: ContextVar[object | None] = ContextVar("spa_request_connection", default=None)
 
 
 # The JSON API speaks floats and ISO strings; make the driver return those instead of Decimal/datetime.
@@ -76,6 +78,11 @@ class Database(Tx):
         self.pool.wait(timeout=15)
 
     def _with(self, fn, sql, args):
+        # ASGI write requests share one connection so the audit insert and every route write
+        # commit or roll back together. ContextVars propagate into FastAPI's worker threads.
+        conn = _REQUEST_CONNECTION.get()
+        if conn is not None:
+            return fn(Tx(conn), sql, args)
         with self.pool.connection() as conn:  # commits on success, rolls back on error
             return fn(Tx(conn), sql, args)
 
@@ -94,9 +101,27 @@ class Database(Tx):
     @contextmanager
     def tx(self):
         """Several statements, one transaction: all commit together or none do."""
+        conn = _REQUEST_CONNECTION.get()
+        if conn is not None:
+            with conn.transaction():  # nested savepoint inside the request transaction
+                yield Tx(conn)
+            return
         with self.pool.connection() as conn:
             with conn.transaction():
                 yield Tx(conn)
+
+    @contextmanager
+    def request_tx(self):
+        """Share one transaction across a mutating HTTP request and its mandatory audit row."""
+        if _REQUEST_CONNECTION.get() is not None:
+            raise RuntimeError("A request transaction is already active")
+        with self.pool.connection() as conn:
+            token = _REQUEST_CONNECTION.set(conn)
+            try:
+                with conn.transaction():
+                    yield Tx(conn)
+            finally:
+                _REQUEST_CONNECTION.reset(token)
 
     def close(self):
         self.pool.close()

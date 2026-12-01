@@ -1316,6 +1316,62 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
             sql += " AND a.status=%s"; args.append(status)
         return db.all(sql + " ORDER BY a.start_at, a.id LIMIT 1500", args)
 
+    @app.get("/api/operations/alerts")
+    def operations_alerts(u=Depends(admin)):
+        """Operational exceptions and financial reconciliation signals for the active spa."""
+        low_stock = db.one("""SELECT COUNT(*) AS count FROM products
+                              WHERE spa_id=%s AND is_active AND stock_qty <= low_stock_qty""", (u["spa"],))
+        appointment_dues = db.one("""WITH due_rows AS (
+            SELECT GREATEST(a.price + COALESCE(a.tax_amount,0)
+                     - COALESCE(red.covered,0) - COALESCE(pay.net_paid,0),0) AS due
+            FROM appointments a
+            LEFT JOIN LATERAL (
+              SELECT CASE WHEN r.covered IS NULL THEN a.price ELSE r.covered END AS covered
+              FROM plan_redemptions r WHERE r.appointment_id=a.id AND r.spa_id=a.spa_id
+                AND r.reversed_at IS NULL ORDER BY r.id DESC LIMIT 1
+            ) red ON TRUE
+            LEFT JOIN LATERAL (
+              SELECT SUM(p.amount-COALESCE((SELECT SUM(rf.amount) FROM payment_refunds rf
+                    WHERE rf.payment_id=p.id AND rf.spa_id=p.spa_id),0)) AS net_paid
+              FROM payments p WHERE p.appointment_id=a.id AND p.spa_id=a.spa_id
+            ) pay ON TRUE
+            WHERE a.spa_id=%s AND a.status='completed'
+          )
+          SELECT COUNT(*) FILTER (WHERE due > 0.01) AS count,
+                 COALESCE(SUM(due),0) AS amount FROM due_rows""", (u["spa"],))
+        membership_dues = db.one("""SELECT
+            (SELECT COUNT(*) FROM customer_plans WHERE spa_id=%s AND paid_at IS NULL AND COALESCE(price_paid,0)>0)
+            + (SELECT COUNT(*) FROM plan_topups WHERE spa_id=%s AND paid_at IS NULL AND COALESCE(price_paid,0)>0) AS count,
+            COALESCE((SELECT SUM(price_paid) FROM customer_plans WHERE spa_id=%s AND paid_at IS NULL AND COALESCE(price_paid,0)>0),0)
+            + COALESCE((SELECT SUM(price_paid) FROM plan_topups WHERE spa_id=%s AND paid_at IS NULL AND COALESCE(price_paid,0)>0),0) AS amount""",
+            (u["spa"],u["spa"],u["spa"],u["spa"]))
+        expiring = db.one("""SELECT COUNT(*) AS count FROM customer_plans
+                             WHERE spa_id=%s AND balance > 0 AND expires_on BETWEEN CURRENT_DATE AND CURRENT_DATE+7""",
+                          (u["spa"],))
+        invoice_mismatches = db.one("""SELECT COUNT(*) AS count,
+             COALESCE(SUM(ABS(ps.total-COALESCE(tenders.gross,0))),0) AS difference
+             FROM pos_sales ps
+             LEFT JOIN LATERAL (SELECT SUM(p.amount) AS gross FROM payments p
+                                WHERE p.pos_sale_id=ps.id AND p.spa_id=ps.spa_id) tenders ON TRUE
+             WHERE ps.spa_id=%s AND ABS(ps.total-COALESCE(tenders.gross,0)) > 0.01""", (u["spa"],))
+        refund_exceptions = db.one("""SELECT COUNT(*) AS count FROM (
+             SELECT p.id FROM payments p
+             JOIN payment_refunds r ON r.payment_id=p.id AND r.spa_id=p.spa_id
+             WHERE p.spa_id=%s GROUP BY p.id,p.amount
+             HAVING SUM(r.amount) > p.amount + 0.01
+          ) exceptions""", (u["spa"],))
+        tickets = db.one("""SELECT COUNT(*) AS count FROM support_tickets
+                            WHERE spa_id=%s AND status NOT IN ('resolved','closed')""", (u["spa"],))
+        return {
+            "low_stock": int(low_stock["count"]),
+            "appointment_dues": {"count": int(appointment_dues["count"]), "amount": float(appointment_dues["amount"])},
+            "membership_dues": {"count": int(membership_dues["count"]), "amount": float(membership_dues["amount"])},
+            "expiring_memberships": int(expiring["count"]),
+            "invoice_mismatches": {"count": int(invoice_mismatches["count"]), "difference": float(invoice_mismatches["difference"])},
+            "refund_exceptions": int(refund_exceptions["count"]),
+            "open_support_tickets": int(tickets["count"])
+        }
+
     @app.get("/api/dashboard")
     def dashboard(u=Depends(member)):
         today_row = db.one("""SELECT COUNT(*) AS total,
@@ -3047,23 +3103,40 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
         lo, hi = period(month, None, None)
         rows = db.all("""SELECT x.*, t.name AS therapist FROM therapist_absences x JOIN therapists t ON t.id=x.therapist_id
                          WHERE x.spa_id=%s AND x.on_date >= %s AND x.on_date < %s ORDER BY x.on_date, t.name""", (u["spa"], lo, hi))
-        att = db.all("""WITH days AS (SELECT d::date AS day FROM generate_series(%s::date, LEAST(%s::date - 1, CURRENT_DATE), '1 day') d),
-                             sched AS (SELECT DISTINCT x.therapist_id, days.day FROM days
-                                       JOIN therapist_shift_assignments x ON x.day_of_week = EXTRACT(ISODOW FROM days.day)::int - 1
-                                       JOIN shifts s ON s.id=x.shift_id AND s.is_active
-                                       JOIN therapists tt ON tt.id=x.therapist_id
-                                       WHERE x.spa_id=%s AND (tt.joined_on IS NULL OR days.day >= tt.joined_on))
-                        SELECT t.id AS therapist_id, t.name AS therapist,
-                               (SELECT COUNT(*) FROM sched WHERE sched.therapist_id=t.id
-                                  AND (t.joined_on IS NULL OR sched.day >= t.joined_on)) AS scheduled,
-                               COALESCE((SELECT SUM(CASE WHEN a.half_day THEN 0.5 ELSE 1 END) FROM therapist_absences a
-                                         WHERE a.therapist_id=t.id AND a.on_date >= %s AND a.on_date < %s AND a.on_date <= CURRENT_DATE
-                                           AND (t.joined_on IS NULL OR a.on_date >= t.joined_on)),0) AS away
-                        FROM therapists t WHERE t.spa_id=%s AND t.is_active AND (t.joined_on IS NULL OR t.joined_on < %s)
-                        ORDER BY lower(t.name)""",
-                     (lo, hi, u["spa"], lo, hi, u["spa"], hi))
+        att = db.all("""WITH days AS (
+                              SELECT d::date AS day FROM generate_series(%s::date, LEAST(%s::date - 1, CURRENT_DATE), '1 day') d
+                            ), staff AS (
+                              SELECT t.id, t.spa_id, t.name, t.is_active, t.joined_on FROM therapists t
+                              WHERE t.spa_id=%s AND (t.is_active OR EXISTS (
+                                SELECT 1 FROM appointments ap WHERE ap.spa_id=t.spa_id AND ap.therapist_id=t.id
+                                  AND ap.start_at >= %s AND ap.start_at < %s))
+                            ), sched AS (
+                              SELECT DISTINCT x.therapist_id, days.day FROM days
+                              JOIN therapist_shift_assignments x ON x.day_of_week=EXTRACT(ISODOW FROM days.day)::int-1
+                              JOIN staff st ON st.id=x.therapist_id AND st.spa_id=x.spa_id
+                              JOIN shifts sh ON sh.id=x.shift_id AND sh.spa_id=x.spa_id AND sh.is_active
+                              WHERE x.spa_id=%s AND (st.joined_on IS NULL OR days.day >= st.joined_on)
+                              UNION
+                              SELECT st.id, days.day FROM days CROSS JOIN staff st
+                              WHERE (st.joined_on IS NULL OR days.day >= st.joined_on)
+                                AND NOT EXISTS (SELECT 1 FROM therapist_shift_assignments x
+                                                WHERE x.spa_id=st.spa_id AND x.therapist_id=st.id)
+                            ), attendance AS (
+                              SELECT sc.therapist_id, COUNT(*) AS scheduled,
+                                     COALESCE(SUM(CASE WHEN ab.id IS NULL THEN 0 WHEN ab.half_day THEN 0.5 ELSE 1 END),0) AS away
+                              FROM sched sc LEFT JOIN therapist_absences ab
+                                ON ab.spa_id=%s AND ab.therapist_id=sc.therapist_id
+                               AND ab.on_date=sc.day AND ab.on_date <= CURRENT_DATE GROUP BY sc.therapist_id
+                            )
+                            SELECT st.id AS therapist_id, st.name AS therapist, st.is_active,
+                                   COALESCE(a.scheduled,0) AS scheduled, COALESCE(a.away,0) AS away
+                            FROM staff st LEFT JOIN attendance a ON a.therapist_id=st.id
+                            ORDER BY lower(st.name)""",
+                         (lo, hi, u["spa"], lo, hi, u["spa"], u["spa"]))
         for r in att:
-            r["away"] = float(r["away"]); r["present"] = max(float(r["scheduled"]) - r["away"], 0)
+            r["scheduled"] = int(r["scheduled"])
+            r["away"] = min(float(r["away"]), float(r["scheduled"]))
+            r["present"] = max(float(r["scheduled"]) - r["away"], 0)
         return {"month": month, "absences": rows, "attendance": att}
 
     @app.post("/api/absences", status_code=201)

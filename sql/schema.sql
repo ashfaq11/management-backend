@@ -926,6 +926,132 @@ COMMENT ON COLUMN api_idempotency_keys.idempotency_key IS 'Client-generated retr
 COMMENT ON COLUMN api_idempotency_keys.created_at IS 'Time at which the first request using this key was accepted.';
 COMMENT ON COLUMN api_idempotency_keys.expires_at IS 'After this timestamp the key may be safely reused.';
 
+-- ======== 034_support_tickets.sql ========
+CREATE TABLE support_tickets (
+    id BIGSERIAL PRIMARY KEY,
+    spa_id BIGINT NOT NULL REFERENCES spas(id) ON DELETE CASCADE,
+    created_by BIGINT NOT NULL REFERENCES users(id),
+    subject TEXT NOT NULL CHECK (length(trim(subject)) BETWEEN 4 AND 160),
+    category TEXT NOT NULL CHECK (category IN ('technical','billing','account','feature_request','other')),
+    priority TEXT NOT NULL DEFAULT 'normal' CHECK (priority IN ('low','normal','high','urgent')),
+    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','in_progress','waiting_on_user','resolved','closed')),
+    assigned_to BIGINT REFERENCES users(id),
+    resolution TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    resolved_at TIMESTAMPTZ
+);
+CREATE INDEX support_tickets_spa_updated_idx ON support_tickets(spa_id, updated_at DESC);
+CREATE INDEX support_tickets_status_updated_idx ON support_tickets(status, updated_at DESC);
+
+CREATE TABLE support_ticket_messages (
+    id BIGSERIAL PRIMARY KEY,
+    ticket_id BIGINT NOT NULL REFERENCES support_tickets(id) ON DELETE CASCADE,
+    sender_id BIGINT NOT NULL REFERENCES users(id),
+    sender_role TEXT NOT NULL CHECK (sender_role IN ('superadmin','admin','staff')),
+    message TEXT NOT NULL CHECK (length(trim(message)) BETWEEN 1 AND 5000),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX support_ticket_messages_ticket_idx ON support_ticket_messages(ticket_id, created_at, id);
+
+-- ======== 036_appointment_tax.sql ========
+-- Optional tax snapshot on direct appointments. Existing appointments remain tax-free.
+ALTER TABLE appointments
+    ADD COLUMN IF NOT EXISTS tax_applied BOOLEAN NOT NULL DEFAULT FALSE,
+    ADD COLUMN IF NOT EXISTS tax_rate NUMERIC(5,2) NOT NULL DEFAULT 0
+        CHECK (tax_rate BETWEEN 0 AND 28),
+    ADD COLUMN IF NOT EXISTS tax_amount NUMERIC(12,2) NOT NULL DEFAULT 0
+        CHECK (tax_amount >= 0);
+
+ALTER TABLE appointments
+    ADD CONSTRAINT appointments_tax_consistency
+    CHECK (
+        (tax_applied AND tax_amount = round(price::numeric * tax_rate / 100, 2))
+        OR (NOT tax_applied AND tax_rate = 0 AND tax_amount = 0)
+    );
+
+-- ======== 037_financial_audit_triggers.sql ========
+-- Financial ledger audit rows are written in the same PostgreSQL transaction as the ledger mutation.
+-- This makes the audit trail durable even if the API process exits after commit.
+CREATE OR REPLACE FUNCTION write_financial_audit() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+  v_row JSONB;
+  v_spa_id BIGINT;
+  v_user_id BIGINT;
+  v_record_id BIGINT;
+  v_username TEXT;
+  v_role TEXT;
+  v_amount NUMERIC;
+  v_action TEXT;
+BEGIN
+  v_row := CASE WHEN TG_OP = 'DELETE' THEN to_jsonb(OLD) ELSE to_jsonb(NEW) END;
+  v_spa_id := NULLIF(v_row->>'spa_id','')::BIGINT;
+  v_user_id := COALESCE(
+    NULLIF(v_row->>'received_by','')::BIGINT,
+    NULLIF(v_row->>'refunded_by','')::BIGINT,
+    NULLIF(v_row->>'created_by','')::BIGINT
+  );
+  v_record_id := NULLIF(v_row->>'id','')::BIGINT;
+  v_amount := COALESCE(
+    NULLIF(v_row->>'total','')::NUMERIC,
+    NULLIF(v_row->>'price_paid','')::NUMERIC,
+    NULLIF(v_row->>'amount','')::NUMERIC
+  );
+  v_action := CASE TG_TABLE_NAME
+    WHEN 'payments' THEN 'Payment'
+    WHEN 'payment_refunds' THEN 'Payment refund'
+    WHEN 'pos_sales' THEN 'POS invoice'
+    WHEN 'plan_topups' THEN 'Membership top-up'
+    WHEN 'expenses' THEN 'Expense'
+    ELSE TG_TABLE_NAME
+  END;
+  IF v_user_id IS NOT NULL THEN
+    SELECT username, role INTO v_username, v_role FROM users WHERE id=v_user_id;
+  END IF;
+  INSERT INTO audit_log(spa_id,user_id,username,role,action,method,path,status,details)
+  VALUES (
+    v_spa_id, v_user_id, v_username, v_role,
+    TG_OP || ' ' || v_action, TG_OP,
+    '/db/' || TG_TABLE_NAME || '/' || COALESCE(v_record_id::TEXT,'unknown'),
+    200,
+    jsonb_build_object(
+      'source','postgres_transactional_trigger',
+      'table',TG_TABLE_NAME,
+      'record_id',v_record_id,
+      'operation',TG_OP,
+      'amount',v_amount,
+      'payment_method',v_row->>'method'
+    )
+  );
+  IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER payments_financial_audit
+AFTER INSERT ON payments
+FOR EACH ROW EXECUTE FUNCTION write_financial_audit();
+
+CREATE TRIGGER payment_refunds_financial_audit
+AFTER INSERT ON payment_refunds
+FOR EACH ROW EXECUTE FUNCTION write_financial_audit();
+
+CREATE TRIGGER pos_sales_financial_audit
+AFTER INSERT ON pos_sales
+FOR EACH ROW EXECUTE FUNCTION write_financial_audit();
+
+CREATE TRIGGER plan_topups_financial_audit
+AFTER INSERT ON plan_topups
+FOR EACH ROW EXECUTE FUNCTION write_financial_audit();
+
+CREATE TRIGGER expenses_financial_audit
+AFTER INSERT ON expenses
+FOR EACH ROW EXECUTE FUNCTION write_financial_audit();
+
+COMMENT ON FUNCTION write_financial_audit() IS
+'Writes minimal, append-only audit metadata for financial ledger inserts inside the same database transaction.';
+
 -- ======== migration bookkeeping (same table app/migrate.py uses) ========
 CREATE TABLE IF NOT EXISTS schema_migrations(
   version TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now());
@@ -963,5 +1089,8 @@ INSERT INTO schema_migrations(version) VALUES
   ('031_spa_name_not_unique.sql'),
   ('032_pos_checkout.sql'),
   ('033_pos_item_cost.sql'),
-  ('034_financial_idempotency.sql')
+  ('034_financial_idempotency.sql'),
+  ('034_support_tickets.sql'),
+  ('036_appointment_tax.sql'),
+  ('037_financial_audit_triggers.sql')
 ON CONFLICT DO NOTHING;

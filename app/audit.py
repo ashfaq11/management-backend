@@ -1,16 +1,20 @@
 """Audit log: a pure ASGI middleware that records every successful change (POST/PUT/PATCH/DELETE under /api).
 
 It reads the caller that `current_user` stored in scope state, so it never re-checks tokens. Bodies are kept with
-secrets removed. Writing is best effort: an audit failure never fails the request."""
+secrets removed. Mutations and their audit rows commit in one request-scoped database transaction."""
 import json
 import logging
 import re
 
-import anyio
 
 log = logging.getLogger("spa.audit")
 SECRET = re.compile(r"pass|token|secret", re.I)
 SKIP = {"/api/auth/logout"}
+# These financial ledger mutations are audited by PostgreSQL triggers in the same transaction.
+TRANSACTIONAL_AUDIT = re.compile(
+    r"^/api/(?:payments(?:/\d+/refunds)?|pos/checkout|expenses(?:/\d+)?|"
+    r"customers/\d+/plans/\d+/topup)$"
+)
 
 ENTITY = {
     "appointments": "appointment", "customers": "customer", "therapists": "therapist", "services": "service",
@@ -68,15 +72,21 @@ def clean(v):
     return v
 
 
+class _RollbackRequest(Exception):
+    """Roll back writes when the route returns a non-success HTTP response."""
+
+
 class AuditMiddleware:
     def __init__(self, app, db):
         self.app, self.db = app, db
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http" or scope["method"] not in ("POST", "PUT", "PATCH", "DELETE") \
-                or not scope["path"].startswith("/api/") or scope["path"] in SKIP:
+                or not scope["path"].startswith("/api/") or scope["path"] in SKIP \
+                or (scope["method"] == "POST" and TRANSACTIONAL_AUDIT.fullmatch(scope["path"])):
             return await self.app(scope, receive, send)
-        chunks, status = [], {"code": 0}
+
+        chunks, status, messages = [], {"code": 0}, []
 
         async def rec():
             msg = await receive()
@@ -87,54 +97,84 @@ class AuditMiddleware:
         async def snd(msg):
             if msg["type"] == "http.response.start":
                 status["code"] = msg["status"]
-            await send(msg)
+            # Do not expose a success response until its audit row commits.
+            messages.append(msg)
 
-        before = None
-        tgt = target_of(scope["path"]) if scope["method"] in ("PUT", "PATCH", "DELETE") else None
-        if tgt:
-            try:
-                before = await anyio.to_thread.run_sync(
-                    lambda: self.db.one(f"SELECT * FROM {tgt[0]} WHERE id=%s", (tgt[1],)))
-            except Exception:  # noqa: BLE001
-                before = None
-        await self.app(scope, rec, snd)
-        if not (200 <= status["code"] < 300):
-            return
-        user = (scope.get("state") or {}).get("audit_user")
-        body = b"".join(chunks)
-        details = None
-        ctype = dict(scope.get("headers") or []).get(b"content-type", b"")
-        if body and b"json" in ctype:
-            try:
-                details = clean(json.loads(body))
-            except ValueError:
-                details = None
-        elif body:
-            details = {"upload": f"{len(body)} bytes"}
-        if before:
-            if scope["method"] == "DELETE":
-                details = {**(details or {}), "_removed": {k: _plain(v) for k, v in before.items()
-                                                           if k not in BEFORE_SKIP and v not in (None, "")}}
-            elif isinstance(details, dict):
-                ch = {k: [_plain(before[k]), _plain(v)] for k, v in details.items()
-                      if k in before and k not in BEFORE_SKIP and not isinstance(v, (dict, list))
-                      and _plain(before[k]) != _plain(v) and not (before[k] is not None and v is not None
-                                                                   and _num_eq(before[k], v))}
-                if ch:
-                    details["_changes"] = ch
-        if scope["path"].startswith("/api/auth/login") and isinstance(details, dict):
-            user = user or {"username": details.get("username")}
-        client = scope.get("client") or ("", 0)
-        row = (user.get("spa") if user else None, user.get("id") if user else None, user.get("username") if user else None,
-               user.get("role") if user else None, action_for(scope["method"], scope["path"]), scope["method"],
-               scope["path"], status["code"], json.dumps(details, default=str) if details is not None else None,
-               _ip(scope, client))
         try:
-            await anyio.to_thread.run_sync(lambda: self.db.run(
-                """INSERT INTO audit_log(spa_id,user_id,username,role,action,method,path,status,details,ip)
-                   VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""", row))
-        except Exception:  # noqa: BLE001 - auditing must never break a request
-            log.exception("audit write failed")
+            with self.db.request_tx():
+                before = None
+                tgt = target_of(scope["path"]) if scope["method"] in ("PUT", "PATCH", "DELETE") else None
+                if tgt:
+                    try:
+                        before = self.db.one(f"SELECT * FROM {tgt[0]} WHERE id=%s", (tgt[1],))
+                    except Exception:  # noqa: BLE001 - a missing snapshot must not block a valid mutation
+                        before = None
+
+                await self.app(scope, rec, snd)
+                if not (200 <= status["code"] < 300):
+                    raise _RollbackRequest()
+
+                user = (scope.get("state") or {}).get("audit_user")
+                body = b"".join(chunks)
+                details = None
+                ctype = dict(scope.get("headers") or []).get(b"content-type", b"")
+                if body and b"json" in ctype:
+                    try:
+                        details = clean(json.loads(body))
+                    except ValueError:
+                        details = None
+                elif body:
+                    details = {"upload": f"{len(body)} bytes"}
+
+                if before:
+                    if scope["method"] == "DELETE":
+                        details = {**(details or {}), "_removed": {
+                            k: _plain(v) for k, v in before.items()
+                            if k not in BEFORE_SKIP and v not in (None, "")
+                        }}
+                    elif isinstance(details, dict):
+                        changes = {
+                            k: [_plain(before[k]), _plain(v)]
+                            for k, v in details.items()
+                            if k in before and k not in BEFORE_SKIP
+                            and not isinstance(v, (dict, list))
+                            and _plain(before[k]) != _plain(v)
+                            and not (before[k] is not None and v is not None and _num_eq(before[k], v))
+                        }
+                        if changes:
+                            details["_changes"] = changes
+
+                if scope["path"].startswith("/api/auth/login") and isinstance(details, dict):
+                    user = user or {"username": details.get("username")}
+                client = scope.get("client") or ("", 0)
+                row = (
+                    user.get("spa") if user else None,
+                    user.get("id") if user else None,
+                    user.get("username") if user else None,
+                    user.get("role") if user else None,
+                    action_for(scope["method"], scope["path"]),
+                    scope["method"], scope["path"], status["code"],
+                    json.dumps(details, default=str) if details is not None else None,
+                    _ip(scope, client),
+                )
+                self.db.run(
+                    """INSERT INTO audit_log(spa_id,user_id,username,role,action,method,path,status,details,ip)
+                       VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""", row
+                )
+        except _RollbackRequest:
+            # The route returned 4xx/5xx: discard any partial database writes.
+            pass
+        except Exception:  # noqa: BLE001 - a successful mutation must never be returned without its audit row
+            log.exception("request transaction or audit write failed; mutation rolled back")
+            messages = [
+                {"type": "http.response.start", "status": 503,
+                 "headers": [(b"content-type", b"application/json")]},
+                {"type": "http.response.body",
+                 "body": b'{"detail":"The change could not be safely recorded. No changes were committed; please retry."}'},
+            ]
+
+        for msg in messages:
+            await send(msg)
 
 
 def _ip(scope, client):

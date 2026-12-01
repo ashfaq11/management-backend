@@ -23,6 +23,32 @@ class TestSchemaFiles(unittest.TestCase):
         self.assertEqual((ROOT / "sql" / "schema.sql").read_text(), build_schema.build(),
                          "stale: run  python tools/build_schema.py")
 
+    def test_appointment_overlap_constraint_is_present(self):
+        schema = (ROOT / "migrations" / "001_init.sql").read_text()
+        self.assertIn("CONSTRAINT appointments_no_overlap", schema)
+        self.assertIn("EXCLUDE USING gist (therapist_id WITH =, tsrange(start_at, end_at) WITH &&)", schema)
+        self.assertIn("WHERE (status IN ('booked', 'completed'))", schema)
+
+    def test_financial_ledger_audit_is_transactional(self):
+        migration = (ROOT / "migrations" / "037_financial_audit_triggers.sql").read_text()
+        for table in ("payments", "payment_refunds", "pos_sales", "plan_topups", "expenses"):
+            self.assertIn("ON " + table, migration)
+        self.assertIn("INSERT INTO audit_log", migration)
+        self.assertIn("AFTER INSERT ON", migration)
+
+    def test_successful_api_mutations_share_the_audit_transaction(self):
+        audit = (ROOT / "app" / "audit.py").read_text()
+        database = (ROOT / "app" / "db.py").read_text()
+        self.assertIn("with self.db.request_tx():", audit)
+        self.assertIn("self.db.run(", audit)
+        self.assertIn("_REQUEST_CONNECTION.get()", database)
+        self.assertIn("nested savepoint inside the request transaction", database)
+
+    def test_attendance_only_deducts_recorded_absences_on_scheduled_days(self):
+        source = (ROOT / "app" / "main.py").read_text()
+        self.assertIn("CASE WHEN ab.id IS NULL THEN 0 WHEN ab.half_day THEN 0.5 ELSE 1 END", source)
+        self.assertIn("NOT EXISTS (SELECT 1 FROM therapist_shift_assignments", source)
+
 
 @unittest.skipUnless(DSN, "set TEST_PG_DSN to run the tests against a Postgres database")
 class TestSchemaOnDatabase(unittest.TestCase):
