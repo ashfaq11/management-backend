@@ -2560,10 +2560,12 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
         start = dt.date(year - 1, 4, 1) if basis == "financial" else dt.date(year, 1, 1)
         end = dt.date(year, 4, 1) if basis == "financial" else dt.date(year + 1, 1, 1)
         months = []
+        reports = []
         cursor = start
         while cursor < end:
             m = cursor.strftime("%Y-%m")
             r = summary(m, None, None, None, None, None, None, u)
+            reports.append(r)
             months.append({
                 "month": m, "revenue": r["revenue"], "plan_sales": r["plan_sales"],
                 "retail_sales": r["retail_sales"], "retail_cost": r["retail_cost"],
@@ -2577,6 +2579,41 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
         totals["services_count"] = sum(row["services_count"] for row in months)
         totals["new_customers"] = sum(row["new_customers"] for row in months)
         totals["retail_gross_margin"] = round(totals["retail_sales"] - totals["retail_cost"], 2)
+        totals["minutes"] = sum(int(r.get("minutes") or 0) for r in reports)
+        for key in ("paid_by_plan", "plan_dues", "pos_tax", "tips"):
+            totals[key] = round(sum(float(r.get(key) or 0) for r in reports), 2)
+        totals["plan_dues_count"] = sum(int(r.get("plan_dues_count") or 0) for r in reports)
+        for key in ("lines", "plan_lines", "expense_lines"):
+            totals[key] = [item for r in reports for item in r.get(key, [])]
+        by_service = {}
+        by_therapist = {}
+        by_method = {}
+        by_status = {}
+        product_lines = {}
+        for r in reports:
+            for item in r.get("by_service", []):
+                row = by_service.setdefault(item["service"], {**item, "count": 0, "minutes": 0, "revenue": 0})
+                for key in ("count", "minutes", "revenue"): row[key] += item.get(key, 0)
+            for item in r.get("by_therapist", []):
+                row = by_therapist.setdefault(item["therapist_id"], {**item, "count": 0, "minutes": 0, "revenue": 0, "services": {}})
+                for key in ("count", "minutes", "revenue"): row[key] += item.get(key, 0)
+                for service in item.get("services", []):
+                    sr = row["services"].setdefault(service["service"], {**service, "count": 0, "minutes": 0, "revenue": 0})
+                    for key in ("count", "minutes", "revenue"): sr[key] += service.get(key, 0)
+            for item in r.get("by_method", []):
+                row = by_method.setdefault(item["method"], {"method": item["method"], "services": 0, "plans": 0, "expenses": 0, "net": 0})
+                for key in ("services", "plans", "expenses", "net"): row[key] += item.get(key, 0)
+            for item in r.get("by_status", []):
+                row = by_status.setdefault(item["status"], {"status": item["status"], "count": 0, "amount": 0})
+                row["count"] += item.get("count", 0); row["amount"] += float(item.get("amount") or 0)
+            for item in r.get("product_lines", []):
+                row = product_lines.setdefault(item["product"], {**item, "quantity": 0, "revenue": 0, "cost": 0, "gross_margin": 0})
+                for key in ("quantity", "revenue", "cost", "gross_margin"): row[key] += item.get(key, 0)
+        totals["by_service"] = sorted(by_service.values(), key=lambda x: -x["revenue"])
+        totals["by_therapist"] = sorted((dict(v, services=list(v["services"].values())) for v in by_therapist.values()), key=lambda x: -x["revenue"])
+        totals["by_method"] = sorted(by_method.values(), key=lambda x: -(x["services"] + x["plans"]))
+        totals["by_status"] = list(by_status.values())
+        totals["product_lines"] = list(product_lines.values())
         return {"year": year, "basis": basis, "from": start.isoformat(),
                 "to": (end - dt.timedelta(days=1)).isoformat(), **totals, "monthly": months}
 
