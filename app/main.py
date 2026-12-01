@@ -1280,11 +1280,14 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                          GREATEST(a.price+COALESCE(a.tax_amount,0)-COALESCE(pay.paid_amount,0)-COALESCE((SELECT COALESCE(r.covered,a.price)
                                   FROM plan_redemptions r WHERE r.appointment_id=a.id AND r.spa_id=a.spa_id
                                   AND r.reversed_at IS NULL LIMIT 1),0),0) AS balance_due,
-                         CASE WHEN EXISTS (SELECT 1 FROM plan_redemptions r WHERE r.appointment_id=a.id
+                         CASE WHEN a.price+COALESCE(a.tax_amount,0)=0 OR COALESCE(pay.paid_amount,0) >= a.price+COALESCE(a.tax_amount,0)
+                              THEN 'paid'
+                              WHEN EXISTS (SELECT 1 FROM plan_redemptions r WHERE r.appointment_id=a.id
                                            AND r.spa_id=a.spa_id AND r.reversed_at IS NULL)
-                              THEN 'prepaid'
-                              WHEN a.price=0 OR COALESCE(pay.paid_amount,0) >= a.price THEN 'paid'
-                              WHEN COALESCE(pay.paid_amount,0) > 0 THEN 'partial'
+                                   AND COALESCE(a.tax_amount,0)=0 THEN 'prepaid'
+                              WHEN COALESCE(pay.paid_amount,0) > 0 OR EXISTS (
+                                   SELECT 1 FROM plan_redemptions r WHERE r.appointment_id=a.id
+                                   AND r.spa_id=a.spa_id AND r.reversed_at IS NULL) THEN 'partial'
                               ELSE 'pending' END AS payment_status,
                          (SELECT r.unit FROM plan_redemptions r WHERE r.appointment_id=a.id AND r.spa_id=a.spa_id
                            AND r.reversed_at IS NULL ORDER BY r.created_at DESC,r.id DESC LIMIT 1) AS plan_unit
@@ -1724,8 +1727,9 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
         if not db.one("SELECT 1 FROM customers WHERE id=%s AND spa_id=%s", (customer_id, u["spa"])):
             raise HTTPException(404, "Customer not found")
         return db.all("""SELECT a.id,a.customer_id,a.start_at,a.status,a.price,a.duration_min,
+                                a.tax_applied,a.tax_rate,a.tax_amount,
                                 s.name AS service,t.name AS therapist,
-                                GREATEST(a.price-COALESCE(pay.paid_amount,0)-COALESCE(red.covered,0),0) AS balance_due
+                                GREATEST(a.price+COALESCE(a.tax_amount,0)-COALESCE(pay.paid_amount,0)-COALESCE(red.covered,0),0) AS balance_due
                          FROM appointments a JOIN services s ON s.id=a.service_id
                          JOIN therapists t ON t.id=a.therapist_id
                          LEFT JOIN LATERAL (
