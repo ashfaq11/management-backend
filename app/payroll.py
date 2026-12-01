@@ -248,6 +248,7 @@ def pos_invoice_pdf(sale: dict, items: list[dict], tenders: list[dict], business
         customer=sale.get("customer") or "Walk-in customer",phone=sale.get("phone") or "",
         address=sale.get("spa_address") or "",gstin=sale.get("gstin") or "",
         logo_data_url=sale.get("logo_data_url") or "",
+        details=[("Spa contact",sale.get("contact_phone") or "—"),("Spa email",sale.get("contact_email") or "—")],
         items=rows,totals=totals,
         payments=[(str(x.get("method","")).replace("_"," ").title(),x.get("reference") or "",x.get("amount") or 0) for x in tenders],
         note="Thank you for visiting. This invoice is generated electronically by StudioDesk."
