@@ -1340,10 +1340,10 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
           SELECT COUNT(*) FILTER (WHERE due > 0.01) AS count,
                  COALESCE(SUM(due),0) AS amount FROM due_rows""", (u["spa"],))
         membership_dues = db.one("""SELECT
-            (SELECT COUNT(*) FROM customer_plans WHERE spa_id=%s AND paid_at IS NULL)
-            + (SELECT COUNT(*) FROM plan_topups WHERE spa_id=%s AND paid_at IS NULL) AS count,
-            COALESCE((SELECT SUM(price_paid) FROM customer_plans WHERE spa_id=%s AND paid_at IS NULL),0)
-            + COALESCE((SELECT SUM(price_paid) FROM plan_topups WHERE spa_id=%s AND paid_at IS NULL),0) AS amount""",
+            (SELECT COUNT(*) FROM customer_plans WHERE spa_id=%s AND paid_at IS NULL AND COALESCE(price_paid,0)>0)
+            + (SELECT COUNT(*) FROM plan_topups WHERE spa_id=%s AND paid_at IS NULL AND COALESCE(price_paid,0)>0) AS count,
+            COALESCE((SELECT SUM(price_paid) FROM customer_plans WHERE spa_id=%s AND paid_at IS NULL AND COALESCE(price_paid,0)>0),0)
+            + COALESCE((SELECT SUM(price_paid) FROM plan_topups WHERE spa_id=%s AND paid_at IS NULL AND COALESCE(price_paid,0)>0),0) AS amount""",
             (u["spa"],u["spa"],u["spa"],u["spa"]))
         expiring = db.one("""SELECT COUNT(*) AS count FROM customer_plans
                              WHERE spa_id=%s AND balance > 0 AND expires_on BETWEEN CURRENT_DATE AND CURRENT_DATE+7""",
