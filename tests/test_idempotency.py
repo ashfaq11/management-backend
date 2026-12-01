@@ -14,7 +14,8 @@ class FakeTransaction:
     def run(self, sql, args=()):
         if sql.startswith("UPDATE api_idempotency_keys"):
             response, record_id = args
-            self.records[record_id]["response"] = json.loads(response)
+            record = next(value for value in self.records.values() if value["id"] == record_id)
+            record["response"] = json.loads(response)
         return 1
 
     def one(self, sql, args=()):
