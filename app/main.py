@@ -2127,7 +2127,8 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
         """Receipt for one paid membership top-up, not the plan's cumulative balance."""
         p = db.one("""SELECT x.id, x.amount, x.price_paid, x.payment_method, x.paid_at, x.created_at, x.note,
                              cp.name, cp.plan_type, c.name AS customer, c.phone,
-                             sp.name AS spa_name, sp.logo_data_url, sp.address AS spa_address, sp.gstin
+                             sp.name AS spa_name, sp.logo_data_url, sp.address AS spa_address, sp.gstin,
+                             sp.contact_phone, sp.contact_email
                       FROM plan_topups x
                       JOIN customer_plans cp ON cp.id=x.plan_id AND cp.spa_id=x.spa_id
                       JOIN customers c ON c.id=cp.customer_id AND c.spa_id=cp.spa_id
