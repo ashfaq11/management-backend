@@ -2552,6 +2552,34 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                 "by_service": sorted((out(v) for v in by_service.values()), key=lambda x: -x["revenue"]),
                 "by_therapist": therapists, "lines": lines}
 
+    @app.get("/api/reports/yearly")
+    def yearly_financial_report(year: int = Query(..., ge=2000, le=2100),
+                                basis: Literal["financial", "calendar"] = Query("financial"),
+                                u=Depends(admin)):
+        """Full-year financial statement, built from complete monthly closings so monthly payroll is included."""
+        start = dt.date(year - 1, 4, 1) if basis == "financial" else dt.date(year, 1, 1)
+        end = dt.date(year, 4, 1) if basis == "financial" else dt.date(year + 1, 1, 1)
+        months = []
+        cursor = start
+        while cursor < end:
+            m = cursor.strftime("%Y-%m")
+            r = summary(m, None, None, None, None, None, None, u)
+            months.append({
+                "month": m, "revenue": r["revenue"], "plan_sales": r["plan_sales"],
+                "retail_sales": r["retail_sales"], "retail_cost": r["retail_cost"],
+                "collected": r["collected"], "payroll": r["payroll"] or 0,
+                "expenses": r["expenses"], "profit": r["profit"] or 0,
+                "services_count": r["services_count"], "new_customers": r["new_customers"],
+            })
+            cursor = dt.date(cursor.year + (cursor.month == 12), 1 if cursor.month == 12 else cursor.month + 1, 1)
+        money_fields = ("revenue", "plan_sales", "retail_sales", "retail_cost", "collected", "payroll", "expenses", "profit")
+        totals = {key: round(sum(float(row[key] or 0) for row in months), 2) for key in money_fields}
+        totals["services_count"] = sum(row["services_count"] for row in months)
+        totals["new_customers"] = sum(row["new_customers"] for row in months)
+        totals["retail_gross_margin"] = round(totals["retail_sales"] - totals["retail_cost"], 2)
+        return {"year": year, "basis": basis, "from": start.isoformat(),
+                "to": (end - dt.timedelta(days=1)).isoformat(), **totals, "monthly": months}
+
     def report_for(month, therapist_id, date_from, date_to, customer_id, service_id, user, method=None):
         if method not in (None, "", "cash", "upi", "card", "bank_transfer", "other", "plan", "unpaid"):
             raise HTTPException(422, "Unknown payment source")
