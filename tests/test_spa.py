@@ -1407,3 +1407,60 @@ class TestPhaseWorkflows(Base):
         r = self.c.post(f"/api/customers/{c}/past-visits",
                         json=[{"on_date":"2026-11-10","time":"10:00","therapist_id":t,"service_id":s}], headers=h)
         self.assertEqual(r.status_code, 403)
+
+
+class TestAppointmentTax(Base):
+    def test_tax_is_optional_and_included_in_direct_payment_balance(self):
+        therapist, service, customer = self.seed()
+        created = self.post(
+            "/api/appointments",
+            customer_id=customer, therapist_id=therapist, service_id=service,
+            start_at="2026-11-20T10:00", apply_tax=True, tax_rate=18,
+            complete_now=True, collect_amount=500, collect_method="upi",
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        self.assertEqual(created.json()["payment"]["balance_due"], 1860.0)
+        row = next(x for x in self.c.get(
+            "/api/appointments?date=2026-11-20", headers=self.h
+        ).json() if x["id"] == created.json()["id"])
+        self.assertTrue(row["tax_applied"])
+        self.assertEqual(float(row["tax_rate"]), 18.0)
+        self.assertEqual(float(row["tax_amount"]), 360.0)
+        self.assertEqual(float(row["balance_due"]), 1860.0)
+        receipt = self.c.get(
+            f"/api/payments/{created.json()['payment']['id']}/receipt", headers=self.h
+        )
+        self.assertEqual(receipt.status_code, 200, receipt.text)
+        self.assertTrue(receipt.content.startswith(b"%PDF"))
+
+    def test_tax_defaults_off_and_can_be_enabled_on_edit(self):
+        therapist, service, customer = self.seed()
+        created = self.post(
+            "/api/appointments", customer_id=customer, therapist_id=therapist,
+            service_id=service, start_at="2026-11-20T10:00",
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        aid = created.json()["id"]
+        row = next(x for x in self.c.get(
+            "/api/appointments?date=2026-11-20", headers=self.h
+        ).json() if x["id"] == aid)
+        self.assertFalse(row["tax_applied"])
+        self.assertEqual(float(row["tax_amount"]), 0.0)
+        edited = self.c.put(f"/api/appointments/{aid}", headers=self.h, json={
+            "customer_id": customer, "therapist_id": therapist, "service_id": service,
+            "start_at": "2026-11-20T10:00", "apply_tax": True, "tax_rate": 5,
+        })
+        self.assertEqual(edited.status_code, 200, edited.text)
+        row = next(x for x in self.c.get(
+            "/api/appointments?date=2026-11-20", headers=self.h
+        ).json() if x["id"] == aid)
+        self.assertTrue(row["tax_applied"])
+        self.assertEqual(float(row["tax_amount"]), 100.0)
+
+    def test_tax_rate_requires_explicit_opt_in(self):
+        therapist, service, customer = self.seed()
+        response = self.post(
+            "/api/appointments", customer_id=customer, therapist_id=therapist,
+            service_id=service, start_at="2026-11-20T10:00", tax_rate=18,
+        )
+        self.assertEqual(response.status_code, 422)
