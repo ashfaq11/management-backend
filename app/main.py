@@ -1801,8 +1801,8 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                 if t.one("SELECT 1 FROM pos_sales WHERE appointment_id=%s AND spa_id=%s", (b.appointment_id, u["spa"])):
                     raise HTTPException(409, "This appointment already has a POS invoice")
                 appointment_due = money(payment_due(t, appointment, u["spa"]))
-                if appointment.get("tax_amount") and money(appointment.get("tax_amount")) > 0 and b.tax_rate > 0:
-                    raise HTTPException(422, "Appointment tax is already included; set POS tax rate to 0 to avoid double taxation")
+                if appointment.get("tax_amount") and money(appointment.get("tax_amount")) > 0:
+                    raise HTTPException(422, "This appointment already has a tax snapshot. Use its appointment payment receipt instead of creating a second POS tax invoice.")
 
             if b.packages and customer_id is None:
                 raise HTTPException(422, "Choose a customer before selling a membership")
