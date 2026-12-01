@@ -2626,6 +2626,7 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                 "retail_sales": r["retail_sales"], "retail_cost": r["retail_cost"],
                 "collected": r["collected"], "payroll": r["payroll"] or 0,
                 "expenses": r["expenses"], "profit": r["profit"] or 0,
+                "pos_tax": r.get("pos_tax", 0), "tips": r.get("tips", 0),
                 "services_count": r["services_count"], "new_customers": r["new_customers"],
             })
             cursor = dt.date(cursor.year + (cursor.month == 12), 1 if cursor.month == 12 else cursor.month + 1, 1)
