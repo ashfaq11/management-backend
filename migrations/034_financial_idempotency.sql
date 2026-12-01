@@ -16,3 +16,11 @@ CREATE INDEX api_idempotency_expiry_idx ON api_idempotency_keys(expires_at);
 COMMENT ON TABLE api_idempotency_keys IS 'Seven-day idempotency cache for financial API mutations; response and financial write commit in the same transaction.';
 COMMENT ON COLUMN api_idempotency_keys.request_hash IS 'SHA-256 of the canonical request body; a key cannot be reused for a different payload.';
 COMMENT ON COLUMN api_idempotency_keys.response IS 'Successful JSON response replayed for an identical retry.';
+
+COMMENT ON COLUMN api_idempotency_keys.id IS 'Surrogate primary key for the idempotency record.';
+COMMENT ON COLUMN api_idempotency_keys.spa_id IS 'Spa tenant scope; idempotency keys are isolated between spas.';
+COMMENT ON COLUMN api_idempotency_keys.user_id IS 'Authenticated user scope for the submitted mutation.';
+COMMENT ON COLUMN api_idempotency_keys.endpoint IS 'HTTP operation scope, including the resource identifier where applicable.';
+COMMENT ON COLUMN api_idempotency_keys.idempotency_key IS 'Client-generated retry token supplied in the Idempotency-Key header.';
+COMMENT ON COLUMN api_idempotency_keys.created_at IS 'Time at which the first request using this key was accepted.';
+COMMENT ON COLUMN api_idempotency_keys.expires_at IS 'After this timestamp the key may be safely reused.';
