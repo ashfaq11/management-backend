@@ -83,7 +83,7 @@ class AuditMiddleware:
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http" or scope["method"] not in ("POST", "PUT", "PATCH", "DELETE") \
                 or not scope["path"].startswith("/api/") or scope["path"] in SKIP \
-                or TRANSACTIONAL_AUDIT.fullmatch(scope["path"]):
+                or (scope["method"] == "POST" and TRANSACTIONAL_AUDIT.fullmatch(scope["path"])):
             return await self.app(scope, receive, send)
 
         chunks, status, messages = [], {"code": 0}, []
