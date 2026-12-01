@@ -123,7 +123,7 @@ def _branded_receipt_pdf(*, business: str, title: str, number: str, issued: str,
         brand.append(Paragraph("GSTIN: " + safe(gstin), small))
     right_block = [Paragraph(safe(title).upper(), heading),
                    Paragraph(safe(number) + "<br/>" + safe(issued), st("unified_meta", alignment=TA_RIGHT, fontSize=7, leading=9, textColor=muted))]
-    header = Table([[logo, brand, right_block]], colWidths=[52, 190, 126])
+    header = Table([[logo, brand, right_block]], colWidths=[48, 185, 126])
     header.setStyle(TableStyle([
         ("VALIGN",(0,0),(-1,-1),"MIDDLE"), ("LEFTPADDING",(0,0),(-1,-1),0),
         ("RIGHTPADDING",(0,0),(-1,-1),4), ("BOTTOMPADDING",(0,0),(-1,-1),10),
@@ -136,7 +136,7 @@ def _branded_receipt_pdf(*, business: str, title: str, number: str, issued: str,
     if details:
         for k, v in details:
             info.append([Paragraph(safe(k), small), Paragraph(safe(v), right)])
-    info_table = Table(info, colWidths=[184,184])
+    info_table = Table(info, colWidths=[179,179])
     info_table.setStyle(TableStyle([
         ("BACKGROUND",(0,0),(-1,-1),soft),("VALIGN",(0,0),(-1,-1),"TOP"),
         ("LEFTPADDING",(0,0),(-1,-1),8),("RIGHTPADDING",(0,0),(-1,-1),8),
@@ -153,7 +153,7 @@ def _branded_receipt_pdf(*, business: str, title: str, number: str, issued: str,
                 Paragraph(safe(item[2]), right), Paragraph(safe(item[3]), right),
                 Paragraph(safe(item[4]), right)
             ])
-        tbl=Table(data,colWidths=[170,35,58,48,57],repeatRows=1)
+        tbl=Table(data,colWidths=[164,34,56,47,58],repeatRows=1)
         tbl.setStyle(TableStyle([
             ("BACKGROUND",(0,0),(-1,0),colors.HexColor("#17212b")),
             ("VALIGN",(0,0),(-1,-1),"MIDDLE"),("LEFTPADDING",(0,0),(-1,-1),5),
@@ -182,7 +182,7 @@ def _branded_receipt_pdf(*, business: str, title: str, number: str, issued: str,
         payrows=[[Paragraph("METHOD",label),Paragraph("REFERENCE",label),Paragraph("AMOUNT",label)]]
         for method,reference,amount in payments:
             payrows.append([Paragraph(safe(method),small),Paragraph(safe(reference or "—"),small),Paragraph(money(amount),right)])
-        pt=Table(payrows,colWidths=[130,145,93],repeatRows=1)
+        pt=Table(payrows,colWidths=[124,140,94],repeatRows=1)
         pt.setStyle(TableStyle([("LINEBELOW",(0,0),(-1,-1),.4,line),("VALIGN",(0,0),(-1,-1),"MIDDLE"),
                                 ("LEFTPADDING",(0,0),(-1,-1),5),("RIGHTPADDING",(0,0),(-1,-1),5),
                                 ("TOPPADDING",(0,0),(-1,-1),5),("BOTTOMPADDING",(0,0),(-1,-1),5)]))
