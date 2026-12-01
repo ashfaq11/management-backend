@@ -23,6 +23,19 @@ class TestSchemaFiles(unittest.TestCase):
         self.assertEqual((ROOT / "sql" / "schema.sql").read_text(), build_schema.build(),
                          "stale: run  python tools/build_schema.py")
 
+    def test_appointment_overlap_constraint_is_present(self):
+        schema = (ROOT / "migrations" / "001_init.sql").read_text()
+        self.assertIn("CONSTRAINT appointments_no_overlap", schema)
+        self.assertIn("EXCLUDE USING gist (therapist_id WITH =, tsrange(start_at, end_at) WITH &&)", schema)
+        self.assertIn("WHERE (status IN ('booked', 'completed'))", schema)
+
+    def test_financial_ledger_audit_is_transactional(self):
+        migration = (ROOT / "migrations" / "037_financial_audit_triggers.sql").read_text()
+        for table in ("payments", "payment_refunds", "pos_sales", "plan_topups", "expenses"):
+            self.assertIn("ON " + table, migration)
+        self.assertIn("INSERT INTO audit_log", migration)
+        self.assertIn("AFTER INSERT OR UPDATE OR DELETE", migration)
+
 
 @unittest.skipUnless(DSN, "set TEST_PG_DSN to run the tests against a Postgres database")
 class TestSchemaOnDatabase(unittest.TestCase):
