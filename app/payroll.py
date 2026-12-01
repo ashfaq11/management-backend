@@ -146,14 +146,14 @@ def _branded_receipt_pdf(*, business: str, title: str, number: str, issued: str,
     if items:
         story.append(Paragraph("ITEMS & SERVICES", st("unified_items_heading",fontName="Inter-Bold",fontSize=8,leading=10)))
         data = [[Paragraph(x, st("unified_th",fontName="Inter-SemiBold",fontSize=6.5,textColor=colors.white)) for x in
-                 ("DESCRIPTION","QTY","RATE","TAX","AMOUNT")]]
+                 ("DESCRIPTION","QTY","RATE","DISCOUNT","TAX","AMOUNT")]]
         for item in items:
             data.append([
                 Paragraph(safe(item[0]), small), Paragraph(safe(item[1]), right),
                 Paragraph(safe(item[2]), right), Paragraph(safe(item[3]), right),
-                Paragraph(safe(item[4]), right)
+                Paragraph(safe(item[4]), right), Paragraph(safe(item[5]), right)
             ])
-        tbl=Table(data,colWidths=[164,34,56,47,58],repeatRows=1)
+        tbl=Table(data,colWidths=[128,28,54,48,46,55],repeatRows=1)
         tbl.setStyle(TableStyle([
             ("BACKGROUND",(0,0),(-1,0),colors.HexColor("#17212b")),
             ("VALIGN",(0,0),(-1,-1),"MIDDLE"),("LEFTPADDING",(0,0),(-1,-1),5),
@@ -206,11 +206,11 @@ def receipt_pdf(p: dict, refunds: list, business: str) -> bytes:
     base_paid = gross - tax_paid
     refunded = sum(float(r["amount"]) for r in refunds)
     net = gross - refunded
-    items = [[str(p.get("service") or "Spa service"), "1", f"₹{base_paid:,.2f}",
+    items = [[str(p.get("service") or "Spa service"), "1", f"₹{base_paid:,.2f}", "—",
               f"₹{tax_paid:,.2f}" if p.get("tax_applied") else "—", f"₹{gross:,.2f}"]]
     for refund in refunds:
         items.append(["Refund" + (": " + str(refund.get("reason") or "") if refund.get("reason") else ""),
-                      "1", "—", "—", "− ₹{:,.2f}".format(float(refund["amount"]))])
+                      "1", "—", "—", "—", "− ₹{:,.2f}".format(float(refund["amount"]))])
     totals = [("Payment received", "₹{:,.2f}".format(gross), False)]
     if p.get("tax_applied") and tax_paid:
         totals.append((f"Included tax ({float(p.get('tax_rate') or 0):g}%)", "₹{:,.2f}".format(tax_paid), False))
@@ -235,6 +235,7 @@ def pos_invoice_pdf(sale: dict, items: list[dict], tenders: list[dict], business
     for item in items:
         rows.append([str(item.get("description") or "Item"),str(item.get("quantity") or 1),
                      "₹{:,.2f}".format(float(item.get("unit_price") or 0)),
+                     "₹{:,.2f}".format(float(item.get("discount_amount") or 0)),
                      "₹{:,.2f}".format(float(item.get("tax_amount") or 0)),
                      "₹{:,.2f}".format(float(item.get("line_total") or 0))])
     totals=[("Subtotal","₹{:,.2f}".format(float(sale.get("subtotal") or 0)),False),
