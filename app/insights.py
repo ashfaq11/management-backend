@@ -92,7 +92,7 @@ REPORTS = {
                   UNION ALL
                   SELECT days.day,t.id,12.0
                   FROM days JOIN staff st ON TRUE JOIN therapists t ON t.id=st.id AND t.spa_id=st.spa_id
-                  WHERE t.joined_on IS NULL OR days.day >= t.joined_on
+                  WHERE (t.joined_on IS NULL OR days.day >= t.joined_on)
                     AND NOT EXISTS (SELECT 1 FROM therapist_shift_assignments x
                                     WHERE x.spa_id=t.spa_id AND x.therapist_id=t.id)
                 ),
