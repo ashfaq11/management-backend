@@ -2555,6 +2555,9 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
     @app.get("/api/reports/yearly")
     def yearly_financial_report(year: int = Query(..., ge=2000, le=2100),
                                 basis: Literal["financial", "calendar"] = Query("financial"),
+                                therapist_id: int | None = Query(None), customer_id: int | None = Query(None),
+                                service_id: int | None = Query(None),
+                                method: Optional[Literal["cash", "upi", "card", "bank_transfer", "other", "plan", "unpaid"]] = Query(None),
                                 u=Depends(admin)):
         """Full-year financial statement, built from complete monthly closings so monthly payroll is included."""
         start = dt.date(year - 1, 4, 1) if basis == "financial" else dt.date(year, 1, 1)
@@ -2564,7 +2567,7 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
         cursor = start
         while cursor < end:
             m = cursor.strftime("%Y-%m")
-            r = summary(m, None, None, None, None, None, None, u)
+            r = summary(m, therapist_id, None, None, customer_id, service_id, method, u)
             reports.append(r)
             months.append({
                 "month": m, "revenue": r["revenue"], "plan_sales": r["plan_sales"],
