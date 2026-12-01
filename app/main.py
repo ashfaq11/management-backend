@@ -2073,7 +2073,7 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
     @app.get("/api/payments/reconciliation")
     def payment_reconciliation(date_from: dt.date | None = Query(None, alias="from"),
                                date_to: dt.date | None = Query(None, alias="to"), u=Depends(admin)):
-        """Compare POS invoice totals with collected tenders net of refunds."""
+        """Compare invoice totals with gross tenders; show refunds separately in the settlement totals."""
         if date_from and date_to and date_from > date_to:
             raise HTTPException(422, "from must be on or before to")
         start, end = date_from or date_to, date_to or date_from
