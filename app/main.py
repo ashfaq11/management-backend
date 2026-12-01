@@ -1750,7 +1750,7 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
 
     def pos_invoice_response(sale_id: int, u):
         sale = db.one("""SELECT ps.*, c.name AS customer, c.phone, sp.name AS spa_name, sp.logo_data_url,
-                                sp.address AS spa_address, sp.gstin
+                                sp.address AS spa_address, sp.gstin, sp.contact_phone, sp.contact_email
                          FROM pos_sales ps LEFT JOIN customers c ON c.id=ps.customer_id AND c.spa_id=ps.spa_id
                          JOIN spas sp ON sp.id=ps.spa_id
                          WHERE ps.id=%s AND ps.spa_id=%s""", (sale_id, u["spa"]))
@@ -1758,8 +1758,8 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
             raise HTTPException(404, "Invoice not found")
         items = db.all("""SELECT item_type,description,quantity,unit_price,discount_amount,tax_amount,line_total
                           FROM pos_sale_items WHERE sale_id=%s AND spa_id=%s ORDER BY id""", (sale_id, u["spa"]))
-        tenders = db.all("""SELECT method,SUM(amount) AS amount FROM payments
-                            WHERE pos_sale_id=%s AND spa_id=%s GROUP BY method ORDER BY method""", (sale_id, u["spa"]))
+        tenders = db.all("""SELECT method,reference,amount FROM payments
+                            WHERE pos_sale_id=%s AND spa_id=%s ORDER BY received_at,id""", (sale_id, u["spa"]))
         name = payroll.file_name(u["spa_name"], "Invoice", sale["invoice_number"])
         return Response(payroll.pos_invoice_pdf(sale, items, tenders, u["spa_name"]), media_type="application/pdf",
                         headers={"Content-Disposition": f'attachment; filename="{name}.pdf"'})
