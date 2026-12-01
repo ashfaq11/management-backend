@@ -9,6 +9,6 @@ ALTER TABLE appointments
 ALTER TABLE appointments
     ADD CONSTRAINT appointments_tax_consistency
     CHECK (
-        (tax_applied AND tax_amount = round(price * tax_rate / 100, 2))
+        (tax_applied AND tax_amount = round(price::numeric * tax_rate / 100, 2))
         OR (NOT tax_applied AND tax_rate = 0 AND tax_amount = 0)
     );
