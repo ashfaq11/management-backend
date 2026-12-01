@@ -49,34 +49,62 @@ REPORTS = {
            HAVING MAX(a.start_at) < CURRENT_DATE - (%(days)s || ' days')::interval
               AND NOT EXISTS (SELECT 1 FROM appointments b WHERE b.customer_id=c.id AND b.status='booked' AND b.start_at >= now())
            ORDER BY 6 DESC LIMIT 500"""),
-    "repeat": ("Repeat customers", ["Customer", "Phone", "Visits", "Spent", "First visit", "Last visit", "Avg gap (days)", "Type"],
+    "repeat": ("Repeat customers", ["Customer", "Phone", "Visits in period", "Spent in period", "Lifetime visits", "Lifetime spent", "First visit", "Last visit", "Avg gap (days)", "Type"],
         f"""WITH v AS (SELECT a.customer_id, a.start_at::date d, a.price FROM appointments a
                        WHERE a.spa_id=%(spa)s AND a.status='completed'),
-                p AS (SELECT DISTINCT customer_id FROM v WHERE d >= %(lo)s AND d < %(hi)s)
-           SELECT c.name, c.phone, COUNT(*), SUM(v.price), MIN(v.d), MAX(v.d),
-                  CASE WHEN COUNT(*) > 1 THEN ROUND((MAX(v.d) - MIN(v.d))::numeric / (COUNT(*) - 1)) END,
-                  CASE WHEN MIN(v.d) >= %(lo)s THEN 'New' ELSE 'Returning' END
-           FROM p JOIN customers c ON c.id=p.customer_id JOIN v ON v.customer_id=p.customer_id
-           GROUP BY c.id HAVING COUNT(*) > 1 ORDER BY 3 DESC, 4 DESC LIMIT 500"""),
+                period_activity AS (
+                  SELECT customer_id,COUNT(*) AS period_visits,SUM(price) AS period_spent
+                  FROM v WHERE d >= %(lo)s AND d < %(hi)s GROUP BY customer_id
+                ),
+                lifetime AS (
+                  SELECT customer_id,COUNT(*) AS visits,SUM(price) AS spent,MIN(d) AS first_visit,MAX(d) AS last_visit
+                  FROM v GROUP BY customer_id
+                )
+           SELECT c.name,c.phone,pa.period_visits,pa.period_spent,l.visits,l.spent,l.first_visit,l.last_visit,
+                  CASE WHEN l.visits > 1 THEN ROUND((l.last_visit-l.first_visit)::numeric/(l.visits-1)) END,
+                  CASE WHEN l.first_visit >= %(lo)s THEN 'New' ELSE 'Returning' END
+           FROM period_activity pa JOIN lifetime l ON l.customer_id=pa.customer_id
+           JOIN customers c ON c.id=pa.customer_id
+           WHERE l.visits > 1 ORDER BY pa.period_visits DESC,pa.period_spent DESC LIMIT 500"""),
     "busy": ("Busy hours (bookings)", ["Day", "Hour", "Bookings", "Completed"],
         f"""SELECT to_char(a.start_at,'Dy'), to_char(a.start_at,'HH24":00"'), COUNT(*), COUNT(*) FILTER (WHERE a.status='completed')
             FROM appointments a WHERE {C} AND a.status<>'cancelled'
             GROUP BY EXTRACT(ISODOW FROM a.start_at), 1, 2 ORDER BY 3 DESC, EXTRACT(ISODOW FROM a.start_at), 2"""),
     "utilisation": ("Therapist utilisation", ["Therapist", "Shift hours", "Booked hours", "Utilisation %", "Idle hours"],
         f"""WITH days AS (SELECT d::date AS day FROM generate_series(%(lo)s::date, %(hi)s::date - 1, '1 day') d),
-                sh AS (SELECT x.therapist_id, SUM(EXTRACT(EPOCH FROM (s.end_time - s.start_time))/3600.0) h
-                       FROM days JOIN therapist_shift_assignments x ON x.day_of_week = EXTRACT(ISODOW FROM days.day)::int - 1
-                       JOIN therapists jt ON jt.id=x.therapist_id AND jt.spa_id=x.spa_id
-                         AND (jt.joined_on IS NULL OR days.day >= jt.joined_on)
-                       JOIN shifts s ON s.id=x.shift_id AND s.is_active JOIN therapists tt ON tt.id=x.therapist_id
-                       WHERE x.spa_id=%(spa)s AND (tt.joined_on IS NULL OR days.day >= tt.joined_on) GROUP BY 1),
-                bk AS (SELECT a.therapist_id, SUM(a.duration_min)/60.0 h FROM appointments a
+                staff AS (
+                  SELECT t.id,t.spa_id FROM therapists t
+                  WHERE t.spa_id=%(spa)s AND (t.is_active OR EXISTS (
+                    SELECT 1 FROM appointments a WHERE a.spa_id=t.spa_id AND a.therapist_id=t.id
+                      AND a.start_at >= %(lo)s AND a.start_at < %(hi)s
+                  ))
+                ),
+                shift_days AS (
+                  SELECT days.day,x.therapist_id,
+                         SUM(GREATEST(EXTRACT(EPOCH FROM (s.end_time-s.start_time)),0)/3600.0) h
+                  FROM days JOIN therapist_shift_assignments x
+                    ON x.day_of_week=EXTRACT(ISODOW FROM days.day)::int-1
+                  JOIN staff st ON st.id=x.therapist_id AND st.spa_id=x.spa_id
+                  JOIN shifts s ON s.id=x.shift_id AND s.spa_id=x.spa_id AND s.is_active
+                  JOIN therapists t ON t.id=x.therapist_id AND t.spa_id=x.spa_id
+                  WHERE x.spa_id=%(spa)s AND (t.joined_on IS NULL OR days.day >= t.joined_on)
+                  GROUP BY days.day,x.therapist_id
+                  UNION ALL
+                  SELECT days.day,t.id,12.0
+                  FROM days JOIN staff st ON TRUE JOIN therapists t ON t.id=st.id AND t.spa_id=st.spa_id
+                  WHERE t.joined_on IS NULL OR days.day >= t.joined_on
+                    AND NOT EXISTS (SELECT 1 FROM therapist_shift_assignments x
+                                    WHERE x.spa_id=t.spa_id AND x.therapist_id=t.id)
+                ),
+                sh AS (SELECT therapist_id,SUM(h) h FROM shift_days GROUP BY therapist_id),
+                bk AS (SELECT a.therapist_id,SUM(a.duration_min)/60.0 h FROM appointments a
                        WHERE {C} AND a.status IN ('booked','completed') GROUP BY 1)
-           SELECT t.name, ROUND(COALESCE(sh.h,0),1), ROUND(COALESCE(bk.h,0),1),
-                  CASE WHEN COALESCE(sh.h,0) > 0 THEN ROUND(100*COALESCE(bk.h,0)/sh.h) END,
+           SELECT t.name,ROUND(COALESCE(sh.h,0),1),ROUND(COALESCE(bk.h,0),1),
+                  CASE WHEN COALESCE(sh.h,0)>0 THEN ROUND(100*COALESCE(bk.h,0)/sh.h) END,
                   ROUND(GREATEST(COALESCE(sh.h,0)-COALESCE(bk.h,0),0),1)
-           FROM therapists t LEFT JOIN sh ON sh.therapist_id=t.id LEFT JOIN bk ON bk.therapist_id=t.id
-           WHERE t.spa_id=%(spa)s AND t.is_active AND (t.joined_on IS NULL OR t.joined_on < %(hi)s) ORDER BY 4 DESC NULLS LAST"""),
+           FROM therapists t JOIN staff st ON st.id=t.id AND st.spa_id=t.spa_id
+           LEFT JOIN sh ON sh.therapist_id=t.id LEFT JOIN bk ON bk.therapist_id=t.id
+           ORDER BY 4 DESC NULLS LAST"""),
     "cancellations": ("Cancellations and no-shows", ["Customer", "Phone", "Cancelled", "No-shows", "Booked total", "Rate %"],
         f"""SELECT c.name, c.phone, COUNT(*) FILTER (WHERE a.status='cancelled'), COUNT(*) FILTER (WHERE a.status='no_show'), COUNT(*),
                    ROUND(100.0*COUNT(*) FILTER (WHERE a.status IN ('cancelled','no_show'))/COUNT(*))
@@ -90,13 +118,23 @@ REPORTS = {
            ORDER BY p.expires_on"""),
     "dues": ("Pending dues", ["Type", "Customer", "Phone", "What", "Date", "Due (Rs)"],
         """SELECT 'Appointment', c.name, c.phone, s.name, a.start_at::date,
-                  a.price - COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.appointment_id=a.id),0)
-                          + COALESCE((SELECT SUM(r.amount) FROM payment_refunds r JOIN payments p ON p.id=r.payment_id WHERE p.appointment_id=a.id),0)
+                  GREATEST(a.price + COALESCE(a.tax_amount,0)
+                    - COALESCE(red.covered,0) - COALESCE(pay.net_paid,0),0)
            FROM appointments a JOIN customers c ON c.id=a.customer_id JOIN services s ON s.id=a.service_id
+           LEFT JOIN LATERAL (
+             SELECT CASE WHEN r.covered IS NULL THEN a.price ELSE r.covered END AS covered
+             FROM plan_redemptions r
+             WHERE r.appointment_id=a.id AND r.spa_id=a.spa_id AND r.reversed_at IS NULL
+             ORDER BY r.id DESC LIMIT 1
+           ) red ON TRUE
+           LEFT JOIN LATERAL (
+             SELECT SUM(p.amount - COALESCE((SELECT SUM(rf.amount) FROM payment_refunds rf
+                                               WHERE rf.payment_id=p.id AND rf.spa_id=p.spa_id),0)) AS net_paid
+             FROM payments p WHERE p.appointment_id=a.id AND p.spa_id=a.spa_id
+           ) pay ON TRUE
            WHERE a.spa_id=%(spa)s AND a.status='completed'
-             AND NOT EXISTS (SELECT 1 FROM plan_redemptions r WHERE r.appointment_id=a.id AND r.reversed_at IS NULL)
-             AND a.price > COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.appointment_id=a.id),0)
-                          - COALESCE((SELECT SUM(r.amount) FROM payment_refunds r JOIN payments p ON p.id=r.payment_id WHERE p.appointment_id=a.id),0)
+             AND a.price + COALESCE(a.tax_amount,0)
+                 - COALESCE(red.covered,0) - COALESCE(pay.net_paid,0) > 0.005
            UNION ALL
            SELECT 'Plan', c.name, c.phone, p.name, p.created_at::date, COALESCE(p.price_paid,0)
            FROM customer_plans p JOIN customers c ON c.id=p.customer_id WHERE p.spa_id=%(spa)s AND p.paid_at IS NULL
