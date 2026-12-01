@@ -569,6 +569,10 @@ def receipt_pdf(p: dict, refunds: list, business: str) -> bytes:
     received = dt.datetime.fromisoformat(str(p["received_at"]).replace(" ", "T")[:19])
     appt = dt.datetime.fromisoformat(str(p["start_at"]).replace(" ", "T")[:19])
     gross = float(p["amount"])
+    service_base = float(p.get("service_price") or gross)
+    invoice_total = service_base + float(p.get("tax_amount") or 0)
+    tax_paid = (gross * float(p.get("tax_amount") or 0) / invoice_total) if invoice_total else 0.0
+    base_paid = gross - tax_paid
     refunded = sum(float(r["amount"]) for r in refunds)
     net = gross - refunded
     W = 354
@@ -641,7 +645,7 @@ def receipt_pdf(p: dict, refunds: list, business: str) -> bytes:
              Paragraph("TAX", style("th5", fontName="Inter-Bold", fontSize=6.5, alignment=TA_RIGHT, textColor=colors.white)),
              Paragraph("AMOUNT", style("th6", fontName="Inter-Bold", fontSize=6.5, alignment=TA_RIGHT, textColor=colors.white))],
             [Paragraph("1", body), Paragraph(f"<b>{e(p.get('service') or 'Spa service')}</b><br/><font color='#777777' size='6.5'>Payment received · {appt:%d %b %Y}</font>", body),
-             Paragraph("1", right), Paragraph(money(gross), right), Paragraph("—", right), Paragraph(money(gross), right)]]
+             Paragraph("1", right), Paragraph(money(base_paid), right), Paragraph(money(tax_paid) if p.get("tax_applied") else "—", right), Paragraph(money(gross), right)]]
     for idx, refund in enumerate(refunds, 2):
         desc = "Refund" + (f" · {e(refund.get('reason') or '')}" if refund.get("reason") else "")
         rows.append([Paragraph(str(idx), body), Paragraph(desc, body), Paragraph("1", right), Paragraph("—", right), Paragraph("—", right),
@@ -657,8 +661,10 @@ def receipt_pdf(p: dict, refunds: list, business: str) -> bytes:
     story += [table, Spacer(1, 8)]
 
     totals = [
-        ["Subtotal", money(gross)],
+        ["Subtotal", money(base_paid)],
     ]
+    if p.get("tax_applied") and tax_paid:
+        totals.append([f"Tax ({float(p.get('tax_rate') or 0):g}%)", money(tax_paid)])
     if refunded:
         totals.append(["Refunds", "− " + money(refunded)])
     totals.append(["TOTAL PAID", money(net)])
