@@ -36,6 +36,14 @@ class TestSchemaFiles(unittest.TestCase):
         self.assertIn("INSERT INTO audit_log", migration)
         self.assertIn("AFTER INSERT ON", migration)
 
+    def test_successful_api_mutations_share_the_audit_transaction(self):
+        audit = (ROOT / "app" / "audit.py").read_text()
+        database = (ROOT / "app" / "db.py").read_text()
+        self.assertIn("with self.db.request_tx():", audit)
+        self.assertIn("self.db.run(", audit)
+        self.assertIn("_REQUEST_CONNECTION.get()", database)
+        self.assertIn("nested savepoint inside the request transaction", database)
+
 
 @unittest.skipUnless(DSN, "set TEST_PG_DSN to run the tests against a Postgres database")
 class TestSchemaOnDatabase(unittest.TestCase):
