@@ -57,24 +57,24 @@ END;
 $$;
 
 CREATE TRIGGER payments_financial_audit
-AFTER INSERT OR UPDATE OR DELETE ON payments
+AFTER INSERT ON payments
 FOR EACH ROW EXECUTE FUNCTION write_financial_audit();
 
 CREATE TRIGGER payment_refunds_financial_audit
-AFTER INSERT OR UPDATE OR DELETE ON payment_refunds
+AFTER INSERT ON payment_refunds
 FOR EACH ROW EXECUTE FUNCTION write_financial_audit();
 
 CREATE TRIGGER pos_sales_financial_audit
-AFTER INSERT OR UPDATE OR DELETE ON pos_sales
+AFTER INSERT ON pos_sales
 FOR EACH ROW EXECUTE FUNCTION write_financial_audit();
 
 CREATE TRIGGER plan_topups_financial_audit
-AFTER INSERT OR UPDATE OR DELETE ON plan_topups
+AFTER INSERT ON plan_topups
 FOR EACH ROW EXECUTE FUNCTION write_financial_audit();
 
 CREATE TRIGGER expenses_financial_audit
-AFTER INSERT OR UPDATE OR DELETE ON expenses
+AFTER INSERT ON expenses
 FOR EACH ROW EXECUTE FUNCTION write_financial_audit();
 
 COMMENT ON FUNCTION write_financial_audit() IS
-'Writes minimal, append-only audit metadata for financial ledger mutations inside the same database transaction.';
+'Writes minimal, append-only audit metadata for financial ledger inserts inside the same database transaction.';
