@@ -1316,6 +1316,62 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
             sql += " AND a.status=%s"; args.append(status)
         return db.all(sql + " ORDER BY a.start_at, a.id LIMIT 1500", args)
 
+    @app.get("/api/operations/alerts")
+    def operations_alerts(u=Depends(admin)):
+        """Operational exceptions and financial reconciliation signals for the active spa."""
+        low_stock = db.one("""SELECT COUNT(*) AS count FROM products
+                              WHERE spa_id=%s AND is_active AND stock_qty <= low_stock_qty""", (u["spa"],))
+        appointment_dues = db.one("""WITH due_rows AS (
+            SELECT GREATEST(a.price + COALESCE(a.tax_amount,0)
+                     - COALESCE(red.covered,0) - COALESCE(pay.net_paid,0),0) AS due
+            FROM appointments a
+            LEFT JOIN LATERAL (
+              SELECT CASE WHEN r.covered IS NULL THEN a.price ELSE r.covered END AS covered
+              FROM plan_redemptions r WHERE r.appointment_id=a.id AND r.spa_id=a.spa_id
+                AND r.reversed_at IS NULL ORDER BY r.id DESC LIMIT 1
+            ) red ON TRUE
+            LEFT JOIN LATERAL (
+              SELECT SUM(p.amount-COALESCE((SELECT SUM(rf.amount) FROM payment_refunds rf
+                    WHERE rf.payment_id=p.id AND rf.spa_id=p.spa_id),0)) AS net_paid
+              FROM payments p WHERE p.appointment_id=a.id AND p.spa_id=a.spa_id
+            ) pay ON TRUE
+            WHERE a.spa_id=%s AND a.status='completed'
+          )
+          SELECT COUNT(*) FILTER (WHERE due > 0.01) AS count,
+                 COALESCE(SUM(due),0) AS amount FROM due_rows""", (u["spa"],))
+        membership_dues = db.one("""SELECT
+            (SELECT COUNT(*) FROM customer_plans WHERE spa_id=%s AND paid_at IS NULL)
+            + (SELECT COUNT(*) FROM plan_topups WHERE spa_id=%s AND paid_at IS NULL) AS count,
+            COALESCE((SELECT SUM(price_paid) FROM customer_plans WHERE spa_id=%s AND paid_at IS NULL),0)
+            + COALESCE((SELECT SUM(price_paid) FROM plan_topups WHERE spa_id=%s AND paid_at IS NULL),0) AS amount""",
+            (u["spa"],u["spa"],u["spa"],u["spa"]))
+        expiring = db.one("""SELECT COUNT(*) AS count FROM customer_plans
+                             WHERE spa_id=%s AND balance > 0 AND expires_on BETWEEN CURRENT_DATE AND CURRENT_DATE+7""",
+                          (u["spa"],))
+        invoice_mismatches = db.one("""SELECT COUNT(*) AS count,
+             COALESCE(SUM(ABS(ps.total-COALESCE(tenders.gross,0))),0) AS difference
+             FROM pos_sales ps
+             LEFT JOIN LATERAL (SELECT SUM(p.amount) AS gross FROM payments p
+                                WHERE p.pos_sale_id=ps.id AND p.spa_id=ps.spa_id) tenders ON TRUE
+             WHERE ps.spa_id=%s AND ABS(ps.total-COALESCE(tenders.gross,0)) > 0.01""", (u["spa"],))
+        refund_exceptions = db.one("""SELECT COUNT(*) AS count FROM (
+             SELECT p.id FROM payments p
+             JOIN payment_refunds r ON r.payment_id=p.id AND r.spa_id=p.spa_id
+             WHERE p.spa_id=%s GROUP BY p.id,p.amount
+             HAVING SUM(r.amount) > p.amount + 0.01
+          ) exceptions""", (u["spa"],))
+        tickets = db.one("""SELECT COUNT(*) AS count FROM support_tickets
+                            WHERE spa_id=%s AND status NOT IN ('resolved','closed')""", (u["spa"],))
+        return {
+            "low_stock": int(low_stock["count"]),
+            "appointment_dues": {"count": int(appointment_dues["count"]), "amount": float(appointment_dues["amount"])},
+            "membership_dues": {"count": int(membership_dues["count"]), "amount": float(membership_dues["amount"])},
+            "expiring_memberships": int(expiring["count"]),
+            "invoice_mismatches": {"count": int(invoice_mismatches["count"]), "difference": float(invoice_mismatches["difference"])},
+            "refund_exceptions": int(refund_exceptions["count"]),
+            "open_support_tickets": int(tickets["count"])
+        }
+
     @app.get("/api/dashboard")
     def dashboard(u=Depends(member)):
         today_row = db.one("""SELECT COUNT(*) AS total,
