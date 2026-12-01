@@ -12,6 +12,7 @@ from .migrate import migrate
 
 _IDENT = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
 _TZ = re.compile(r"^[A-Za-z0-9_/+\-]{1,64}$")
+_REQUEST_CONNECTION: ContextVar[object | None] = ContextVar("spa_request_connection", default=None)
 
 
 # The JSON API speaks floats and ISO strings; make the driver return those instead of Decimal/datetime.
