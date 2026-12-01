@@ -224,6 +224,9 @@ class AppointmentIn(BaseModel):
     complete_now: bool = False
     collect_amount: Optional[Decimal] = Field(default=None, gt=0, max_digits=12, decimal_places=2)
     collect_method: Optional[Literal["cash", "upi", "card", "bank_transfer", "other"]] = None
+    # Tax is opt-in per appointment; None on edit means preserve the saved setting.
+    apply_tax: Optional[bool] = None
+    tax_rate: Optional[Decimal] = Field(default=None, ge=0, le=28, max_digits=5, decimal_places=2)
 
 
 def apply_discount(base, b: "AppointmentIn"):
@@ -888,7 +891,7 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                       CASE WHEN r.reversed_at IS NULL AND r.id IS NOT NULL THEN 0
                            ELSE GREATEST(a.price-COALESCE(pay.paid_amount,0),0) END AS balance_due,
                       CASE WHEN r.reversed_at IS NULL AND r.id IS NOT NULL THEN 'prepaid'
-                           WHEN a.price=0 OR COALESCE(pay.paid_amount,0) >= a.price THEN 'paid'
+                           WHEN a.price+COALESCE(a.tax_amount,0)=0 OR COALESCE(pay.paid_amount,0) >= a.price+COALESCE(a.tax_amount,0) THEN 'paid'
                            WHEN COALESCE(pay.paid_amount,0) > 0 THEN 'partial'
                            ELSE 'pending' END AS payment_status
                FROM appointments a
@@ -1254,11 +1257,16 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
         th, sv, start = resolve_slot(t, b, spa)
         try:
             price, off, dtype, dval = apply_discount(sv["price"] if b.price is None else b.price, b)
+            apply_tax = bool(b.apply_tax)
+            tax_rate = b.tax_rate if b.tax_rate is not None else Decimal("0")
+            if not apply_tax and tax_rate:
+                raise HTTPException(422, "Set apply_tax=true to charge appointment tax")
+            tax_amount = (Decimal(str(price)) * tax_rate / Decimal("100")).quantize(Decimal("0.01")) if apply_tax else Decimal("0.00")
             return t.insert("""INSERT INTO appointments(customer_id,therapist_id,service_id,start_at,duration_min,price,notes,
-                                                        spa_id,discount,discount_type,discount_value)
-                               VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                                                        spa_id,discount,discount_type,discount_value,tax_applied,tax_rate,tax_amount)
+                               VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
                             (b.customer_id, th["id"], sv["id"], start, b.duration_min or sv["duration_min"],
-                             price, b.notes, spa, off, dtype, dval))
+                             price, b.notes, spa, off, dtype, dval, apply_tax, tax_rate if apply_tax else Decimal("0"), tax_amount))
         except pgerr.ExclusionViolation:
             raise HTTPException(409, SLOT_TAKEN)
 
@@ -1269,14 +1277,17 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
         sql = """SELECT a.*, c.name AS customer, c.phone, c.preferred_payment_method,
                          s.name AS service, t.name AS therapist,
                          COALESCE(pay.paid_amount,0) AS paid_amount,
-                         GREATEST(a.price-COALESCE(pay.paid_amount,0)-COALESCE((SELECT COALESCE(r.covered,a.price)
+                         GREATEST(a.price+COALESCE(a.tax_amount,0)-COALESCE(pay.paid_amount,0)-COALESCE((SELECT COALESCE(r.covered,a.price)
                                   FROM plan_redemptions r WHERE r.appointment_id=a.id AND r.spa_id=a.spa_id
                                   AND r.reversed_at IS NULL LIMIT 1),0),0) AS balance_due,
-                         CASE WHEN EXISTS (SELECT 1 FROM plan_redemptions r WHERE r.appointment_id=a.id
+                         CASE WHEN a.price+COALESCE(a.tax_amount,0)=0 OR COALESCE(pay.paid_amount,0) >= a.price+COALESCE(a.tax_amount,0)
+                              THEN 'paid'
+                              WHEN EXISTS (SELECT 1 FROM plan_redemptions r WHERE r.appointment_id=a.id
                                            AND r.spa_id=a.spa_id AND r.reversed_at IS NULL)
-                              THEN 'prepaid'
-                              WHEN a.price=0 OR COALESCE(pay.paid_amount,0) >= a.price THEN 'paid'
-                              WHEN COALESCE(pay.paid_amount,0) > 0 THEN 'partial'
+                                   AND COALESCE(a.tax_amount,0)=0 THEN 'prepaid'
+                              WHEN COALESCE(pay.paid_amount,0) > 0 OR EXISTS (
+                                   SELECT 1 FROM plan_redemptions r WHERE r.appointment_id=a.id
+                                   AND r.spa_id=a.spa_id AND r.reversed_at IS NULL) THEN 'partial'
                               ELSE 'pending' END AS payment_status,
                          (SELECT r.unit FROM plan_redemptions r WHERE r.appointment_id=a.id AND r.spa_id=a.spa_id
                            AND r.reversed_at IS NULL ORDER BY r.created_at DESC,r.id DESC LIMIT 1) AS plan_unit
@@ -1465,13 +1476,21 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
             collected = t.one("""SELECT COALESCE(SUM(p.amount-COALESCE((SELECT SUM(r.amount) FROM payment_refunds r
                                   WHERE r.payment_id=p.id AND r.spa_id=p.spa_id),0)),0) AS paid
                                   FROM payments p WHERE p.appointment_id=%s AND p.spa_id=%s""", (aid,u["spa"]))["paid"]
-            if float(collected) - float(price) > 0.005:
-                raise HTTPException(409, "Refund the excess payment before reducing this appointment price")
+            apply_tax = bool(a.get("tax_applied")) if b.apply_tax is None else b.apply_tax
+            if b.apply_tax is False and b.tax_rate not in (None, Decimal("0")):
+                raise HTTPException(422, "A tax rate cannot be supplied when apply_tax=false")
+            if b.apply_tax is None and b.tax_rate not in (None, Decimal("0")) and not a.get("tax_applied"):
+                raise HTTPException(422, "Set apply_tax=true to enable appointment tax")
+            tax_rate = (Decimal(str(a.get("tax_rate") or 0)) if b.tax_rate is None else b.tax_rate) if apply_tax else Decimal("0")
+            tax_amount = (Decimal(str(price)) * tax_rate / Decimal("100")).quantize(Decimal("0.01")) if apply_tax else Decimal("0.00")
+            if float(collected) - (float(price) + float(tax_amount)) > 0.005:
+                raise HTTPException(409, "Refund the excess payment before reducing this appointment total")
             try:
                 t.run("""UPDATE appointments SET customer_id=%s,therapist_id=%s,service_id=%s,start_at=%s,
-                         duration_min=%s,price=%s,notes=%s,discount=%s,discount_type=%s,discount_value=%s,updated_at=now()
-                         WHERE id=%s""",
-                      (b.customer_id, th["id"], sv["id"], start, minutes, price, b.notes, off, dtype, dval, aid))
+                         duration_min=%s,price=%s,notes=%s,discount=%s,discount_type=%s,discount_value=%s,
+                         tax_applied=%s,tax_rate=%s,tax_amount=%s,updated_at=now() WHERE id=%s""",
+                      (b.customer_id, th["id"], sv["id"], start, minutes, price, b.notes, off, dtype, dval,
+                       apply_tax, tax_rate if apply_tax else Decimal("0"), tax_amount, aid))
             except pgerr.ExclusionViolation:
                 raise HTTPException(409, SLOT_TAKEN)
             # a membership taken at booking follows the edit: the old amount goes back and the new one is taken,
@@ -1544,7 +1563,7 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                     VALUES(%s,%s,%s,%s,%s,%s,%s,%s)""",
                  (plan["id"], a["id"], spa, amount, plan_type, at_booking, covered, by))
         return {"plan_id": plan["id"], "plan_name": plan["name"], "amount": amount, "unit": plan_type,
-                "balance_due": round(float(a["price"]) - covered, 2) if covered is not None else 0,
+                "balance_due": round(float(a["price"]) + float(a.get("tax_amount") or 0) - covered, 2) if covered is not None else 0,
                 "remaining_balance": round(float(plan["balance"]) - amount, 2)}
 
     def reverse_plan(t, aid: int, spa: int) -> None:
@@ -1631,7 +1650,8 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                          FROM payments p WHERE p.appointment_id=%s AND p.spa_id=%s""",
                      (appointment["id"], spa))["total"]
         covered = float(appointment["price"]) if prepaid and prepaid["covered"] is None else float(prepaid["covered"]) if prepaid else 0.0
-        return max(round(float(appointment["price"])-covered-float(paid), 2), 0.0)
+        gross = float(appointment["price"]) + float(appointment.get("tax_amount") or 0)
+        return max(round(gross-covered-float(paid), 2), 0.0)
 
     # ---- POS catalogue and checkout -------------------------------------
     @app.get("/api/products")
@@ -1709,8 +1729,9 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
         if not db.one("SELECT 1 FROM customers WHERE id=%s AND spa_id=%s", (customer_id, u["spa"])):
             raise HTTPException(404, "Customer not found")
         return db.all("""SELECT a.id,a.customer_id,a.start_at,a.status,a.price,a.duration_min,
+                                a.tax_applied,a.tax_rate,a.tax_amount,
                                 s.name AS service,t.name AS therapist,
-                                GREATEST(a.price-COALESCE(pay.paid_amount,0)-COALESCE(red.covered,0),0) AS balance_due
+                                GREATEST(a.price+COALESCE(a.tax_amount,0)-COALESCE(pay.paid_amount,0)-COALESCE(red.covered,0),0) AS balance_due
                          FROM appointments a JOIN services s ON s.id=a.service_id
                          JOIN therapists t ON t.id=a.therapist_id
                          LEFT JOIN LATERAL (
@@ -1780,6 +1801,8 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                 if t.one("SELECT 1 FROM pos_sales WHERE appointment_id=%s AND spa_id=%s", (b.appointment_id, u["spa"])):
                     raise HTTPException(409, "This appointment already has a POS invoice")
                 appointment_due = money(payment_due(t, appointment, u["spa"]))
+                if appointment.get("tax_amount") and money(appointment.get("tax_amount")) > 0:
+                    raise HTTPException(422, "This appointment already has a tax snapshot. Use its appointment payment receipt instead of creating a second POS tax invoice.")
 
             if b.packages and customer_id is None:
                 raise HTTPException(422, "Choose a customer before selling a membership")
@@ -2065,7 +2088,8 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
             raise HTTPException(404, "Receipt not found")
         if source["pos_sale_id"]:
             return pos_invoice_response(source["pos_sale_id"], u)
-        p = db.one("""SELECT p.*, c.name AS customer, c.phone, a.start_at, a.duration_min, s.name AS service,
+        p = db.one("""SELECT p.*, c.name AS customer, c.phone, a.start_at, a.duration_min, a.price AS service_price,
+                             a.tax_applied, a.tax_rate, a.tax_amount, s.name AS service,
                              t.name AS therapist, sp.name AS spa_name, sp.logo_data_url, sp.address AS spa_address
                       FROM payments p JOIN customers c ON c.id=p.customer_id
                       JOIN appointments a ON a.id=p.appointment_id JOIN services s ON s.id=a.service_id
