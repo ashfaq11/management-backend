@@ -1,12 +1,11 @@
 """Audit log: a pure ASGI middleware that records every successful change (POST/PUT/PATCH/DELETE under /api).
 
 It reads the caller that `current_user` stored in scope state, so it never re-checks tokens. Bodies are kept with
-secrets removed. Writing is best effort: an audit failure never fails the request."""
+secrets removed. Mutations and their audit rows commit in one request-scoped database transaction."""
 import json
 import logging
 import re
 
-import anyio
 
 log = logging.getLogger("spa.audit")
 SECRET = re.compile(r"pass|token|secret", re.I)
