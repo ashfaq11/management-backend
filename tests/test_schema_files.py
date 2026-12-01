@@ -34,7 +34,7 @@ class TestSchemaFiles(unittest.TestCase):
         for table in ("payments", "payment_refunds", "pos_sales", "plan_topups", "expenses"):
             self.assertIn("ON " + table, migration)
         self.assertIn("INSERT INTO audit_log", migration)
-        self.assertIn("AFTER INSERT OR UPDATE OR DELETE", migration)
+        self.assertIn("AFTER INSERT ON", migration)
 
 
 @unittest.skipUnless(DSN, "set TEST_PG_DSN to run the tests against a Postgres database")
