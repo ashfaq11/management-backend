@@ -1474,7 +1474,7 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                                   WHERE r.payment_id=p.id AND r.spa_id=p.spa_id),0)),0) AS paid
                                   FROM payments p WHERE p.appointment_id=%s AND p.spa_id=%s""", (aid,u["spa"]))["paid"]
             apply_tax = bool(a.get("tax_applied")) if b.apply_tax is None else b.apply_tax
-            tax_rate = Decimal(str(a.get("tax_rate") or 0)) if b.tax_rate is None else b.tax_rate
+            tax_rate = (Decimal(str(a.get("tax_rate") or 0)) if b.tax_rate is None else b.tax_rate) if apply_tax else Decimal("0")
             if not apply_tax and tax_rate:
                 raise HTTPException(422, "Set apply_tax=true to charge appointment tax")
             tax_amount = (Decimal(str(price)) * tax_rate / Decimal("100")).quantize(Decimal("0.01")) if apply_tax else Decimal("0.00")
@@ -2082,7 +2082,8 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
             raise HTTPException(404, "Receipt not found")
         if source["pos_sale_id"]:
             return pos_invoice_response(source["pos_sale_id"], u)
-        p = db.one("""SELECT p.*, c.name AS customer, c.phone, a.start_at, a.duration_min, s.name AS service,
+        p = db.one("""SELECT p.*, c.name AS customer, c.phone, a.start_at, a.duration_min, a.price AS service_price,
+                             a.tax_applied, a.tax_rate, a.tax_amount, s.name AS service,
                              t.name AS therapist, sp.name AS spa_name, sp.logo_data_url, sp.address AS spa_address
                       FROM payments p JOIN customers c ON c.id=p.customer_id
                       JOIN appointments a ON a.id=p.appointment_id JOIN services s ON s.id=a.service_id
