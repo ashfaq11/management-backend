@@ -2092,18 +2092,18 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                   )"""
         args = (u["spa"], start, start, end, end)
         mismatches = db.all(base + """ SELECT id,invoice_number,invoice_date,total,gross_collected,refunded,net_collected,
-                                      round((total-net_collected)::numeric,2) AS difference
-                                      FROM invoice_ledger WHERE abs(total-net_collected)>0.01
+                                      round((total-gross_collected)::numeric,2) AS difference
+                                      FROM invoice_ledger WHERE abs(total-gross_collected)>0.01
                                       ORDER BY invoice_date DESC,id DESC LIMIT 500""", args)
         totals = db.one(base + """ SELECT COUNT(*) AS invoice_count,COALESCE(SUM(total),0) AS invoice_total,
                                   COALESCE(SUM(gross_collected),0) AS gross_collected,COALESCE(SUM(refunded),0) AS refunded,
                                   COALESCE(SUM(net_collected),0) AS net_collected,
-                                  COUNT(*) FILTER (WHERE abs(total-net_collected)>0.01) AS mismatch_count
+                                  COUNT(*) FILTER (WHERE abs(total-gross_collected)>0.01) AS mismatch_count
                                   FROM invoice_ledger""", args)
         return {"from":start,"to":end,"invoice_count":int(totals["invoice_count"]),
                 "invoice_total":float(totals["invoice_total"]),"gross_collected":float(totals["gross_collected"]),
                 "refunded":float(totals["refunded"]),"net_collected":float(totals["net_collected"]),
-                "difference":round(float(totals["invoice_total"])-float(totals["net_collected"]),2),
+                "difference":round(float(totals["invoice_total"])-float(totals["gross_collected"]),2),
                 "mismatch_count":int(totals["mismatch_count"]),"mismatches":mismatches}
 
     @app.get("/api/payments/settlement")
