@@ -11,6 +11,11 @@ import anyio
 log = logging.getLogger("spa.audit")
 SECRET = re.compile(r"pass|token|secret", re.I)
 SKIP = {"/api/auth/logout"}
+# These financial ledger mutations are audited by PostgreSQL triggers in the same transaction.
+TRANSACTIONAL_AUDIT = re.compile(
+    r"^/api/(?:payments(?:/\d+/refunds)?|pos/checkout|expenses(?:/\d+)?|"
+    r"customers/\d+/plans/\d+/topup)$"
+)
 
 ENTITY = {
     "appointments": "appointment", "customers": "customer", "therapists": "therapist", "services": "service",
@@ -74,7 +79,8 @@ class AuditMiddleware:
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http" or scope["method"] not in ("POST", "PUT", "PATCH", "DELETE") \
-                or not scope["path"].startswith("/api/") or scope["path"] in SKIP:
+                or not scope["path"].startswith("/api/") or scope["path"] in SKIP
+                or TRANSACTIONAL_AUDIT.fullmatch(scope["path"]):
             return await self.app(scope, receive, send)
         chunks, status = [], {"code": 0}
 
