@@ -2580,9 +2580,11 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
         totals["new_customers"] = sum(row["new_customers"] for row in months)
         totals["retail_gross_margin"] = round(totals["retail_sales"] - totals["retail_cost"], 2)
         totals["minutes"] = sum(int(r.get("minutes") or 0) for r in reports)
-        for key in ("paid_by_plan", "plan_dues", "pos_tax", "tips"):
+        for key in ("paid_by_plan", "pos_tax", "tips"):
             totals[key] = round(sum(float(r.get(key) or 0) for r in reports), 2)
-        totals["plan_dues_count"] = sum(int(r.get("plan_dues_count") or 0) for r in reports)
+        # Outstanding dues are a point-in-time balance, not a monthly flow; count them once.
+        totals["plan_dues"] = float(reports[-1].get("plan_dues") or 0) if reports else 0
+        totals["plan_dues_count"] = int(reports[-1].get("plan_dues_count") or 0) if reports else 0
         for key in ("lines", "plan_lines", "expense_lines"):
             totals[key] = [item for r in reports for item in r.get(key, [])]
         by_service = {}
