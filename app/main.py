@@ -1725,6 +1725,31 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                      (u["spa"], pid, b.quantity_delta, b.reason.strip(), u["id"]))
         return {"id": pid, "stock_qty": next_qty}
 
+    @app.get("/api/products/{pid}/stock-movements")
+    def product_stock_movements(pid: int, date_from: dt.date | None = Query(None, alias="from"),
+                                date_to: dt.date | None = Query(None, alias="to"),
+                                limit: int = Query(100, ge=1, le=500),
+                                offset: int = Query(0, ge=0, le=100000), u=Depends(admin)):
+        """Auditable product ledger. Running balances include earlier movements even when a date filter is applied."""
+        if date_from and date_to and date_from > date_to:
+            raise HTTPException(422, "From date must be on or before to date")
+        if not db.one("SELECT 1 FROM products WHERE id=%s AND spa_id=%s", (pid, u["spa"])):
+            raise HTTPException(404, "Product not found")
+        return db.all("""WITH ledger AS (
+                           SELECT m.id,m.movement_type,m.quantity_delta,m.reference,m.note,m.created_at,
+                                  COALESCE(actor.username,'System') AS created_by,
+                                  SUM(m.quantity_delta) OVER (ORDER BY m.created_at,m.id
+                                      ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS balance_after
+                           FROM product_stock_movements m
+                           LEFT JOIN users actor ON actor.id=m.created_by
+                           WHERE m.spa_id=%s AND m.product_id=%s
+                         )
+                         SELECT *,COUNT(*) OVER() AS total_count FROM ledger
+                         WHERE (%s IS NULL OR created_at::date >= %s)
+                           AND (%s IS NULL OR created_at::date <= %s)
+                         ORDER BY created_at DESC,id DESC LIMIT %s OFFSET %s""",
+                      (u["spa"], pid, date_from, date_from, date_to, date_to, limit, offset))
+
     @app.get("/api/pos/appointments")
     def pos_appointments(customer_id: int, u=Depends(member)):
         if not db.one("SELECT 1 FROM customers WHERE id=%s AND spa_id=%s", (customer_id, u["spa"])):
@@ -2578,8 +2603,22 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                            key=lambda m: -(m["services"] + m["plans"]))
         pay = None
         if month and not (date_from or date_to) and therapist_id is None and customer_id is None and service_id is None:
-            pay = sum((payroll.money(payroll.compute_payslip(db, t, month)["net_pay"]) for t in
-                       db.all("SELECT * FROM therapists WHERE spa_id=%s AND is_active", (u["spa"],))), payroll.money(0))
+            # Include inactive therapists who actually worked or had payroll entries in this period.
+            # Otherwise deactivating a therapist after their last shift silently removes earned pay
+            # from the month's payroll and profit calculation.
+            payroll_staff = db.all("""SELECT t.* FROM therapists t
+                                      WHERE t.spa_id=%s AND (
+                                        t.is_active
+                                        OR EXISTS (SELECT 1 FROM appointments a WHERE a.spa_id=t.spa_id
+                                                   AND a.therapist_id=t.id AND a.status='completed'
+                                                   AND a.start_at >= %s AND a.start_at < %s)
+                                        OR EXISTS (SELECT 1 FROM therapist_bonuses b WHERE b.spa_id=t.spa_id
+                                                   AND b.therapist_id=t.id AND b.on_date >= %s AND b.on_date < %s)
+                                        OR EXISTS (SELECT 1 FROM therapist_deductions d WHERE d.spa_id=t.spa_id
+                                                   AND d.therapist_id=t.id AND d.on_date >= %s AND d.on_date < %s)
+                                      )""", (u["spa"], lo, hi, lo, hi, lo, hi))
+            pay = sum((payroll.money(payroll.compute_payslip(db, t, month)["net_pay"])
+                       for t in payroll_staff), payroll.money(0))
         if method:
             by_method = [m for m in by_method if m["method"] == method]
             plan_rows = [x for x in plan_rows if (x.get("payment_method") or "other") == method]
