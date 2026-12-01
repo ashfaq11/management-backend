@@ -7,6 +7,8 @@ do not edit by hand; change a `migrations/NNN_*.sql` file and regenerate. Raw DD
 
 ```mermaid
 erDiagram
+  spas ||--o{ api_idempotency_keys : has
+  users ||--o{ api_idempotency_keys : has
   customers ||--o{ appointments : has
   services ||--o{ appointments : has
   spas ||--o{ appointments : has
@@ -73,6 +75,7 @@ erDiagram
 
 | Table | Purpose |
 |---|---|
+| [`api_idempotency_keys`](#api_idempotency_keys) | Seven-day idempotency cache for financial API mutations; response and financial write commit in the same transaction. |
 | [`appointments`](#appointments) | One booking of one customer with one therapist for one service. Completed appointments drive revenue and incentive. |
 | [`audit_log`](#audit_log) | Append-only record of every successful change made through the API; never edited or deleted by the app. |
 | [`customer_plans`](#customer_plans) | Prepaid package owned by one customer in one spa. A balance is measured in hours or INR. |
@@ -100,6 +103,36 @@ erDiagram
 | [`therapist_shift_assignments`](#therapist_shift_assignments) | Weekly therapist roster; one shift per weekday. Monday=0 through Sunday=6. |
 | [`therapists`](#therapists) | Staff who perform services and are paid on payslips. Never deleted, only set inactive, so past payslips stay reproducible. |
 | [`users`](#users) | Staff logins. Role admin = everything; staff = customers, onboarding, appointments. |
+
+## api_idempotency_keys
+
+Seven-day idempotency cache for financial API mutations; response and financial write commit in the same transaction.
+
+| Column | Type | Null | Default | Description |
+|---|---|---|---|---|
+| `id` | bigint | no | identity | Surrogate primary key for the idempotency record. |
+| `spa_id` | bigint | no |  | Spa tenant scope; idempotency keys are isolated between spas. |
+| `user_id` | bigint | no |  | Authenticated user scope for the submitted mutation. |
+| `endpoint` | text | no |  | HTTP operation scope, including the resource identifier where applicable. |
+| `idempotency_key` | text | no |  | Client-generated retry token supplied in the Idempotency-Key header. |
+| `request_hash` | character(64) | no |  | SHA-256 of the canonical request body; a key cannot be reused for a different payload. |
+| `response` | jsonb | yes |  | Successful JSON response replayed for an identical retry. |
+| `created_at` | timestamp with time zone | no | `now()` | Time at which the first request using this key was accepted. |
+| `expires_at` | timestamp with time zone | no | `(now() + '7 days'::interval)` | After this timestamp the key may be safely reused. |
+
+**Constraints**
+
+- Check `api_idempotency_keys_endpoint_check`: `CHECK ((length(endpoint) >= 1) AND (length(endpoint) <= 160))`
+- Check `api_idempotency_keys_idempotency_key_check`: `CHECK ((length(idempotency_key) >= 1) AND (length(idempotency_key) <= 128))`
+- Foreign key `api_idempotency_keys_spa_id_fkey`: `FOREIGN KEY (spa_id) REFERENCES spas(id)`
+- Foreign key `api_idempotency_keys_user_id_fkey`: `FOREIGN KEY (user_id) REFERENCES users(id)`
+- Primary key `api_idempotency_keys_pkey`: `PRIMARY KEY (id)`
+- Unique `api_idempotency_scope_key`: `UNIQUE (spa_id, user_id, endpoint, idempotency_key)`
+
+**Indexes**
+
+- `api_idempotency_expiry_idx`: `CREATE INDEX api_idempotency_expiry_idx ON api_idempotency_keys USING btree (expires_at)`
+- `api_idempotency_scope_key`: `CREATE UNIQUE INDEX api_idempotency_scope_key ON api_idempotency_keys USING btree (spa_id, user_id, endpoint, idempotency_key)`
 
 ## appointments
 
