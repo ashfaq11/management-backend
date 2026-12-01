@@ -1769,14 +1769,28 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
         return pos_invoice_response(sale_id, u)
 
     @app.get("/api/pos/sales")
-    def pos_sales(received_on: dt.date | None = None, u=Depends(member)):
-        day = received_on or db.one("SELECT CURRENT_DATE AS d")["d"]
+    def pos_sales(received_on: dt.date | None = None, from_date: dt.date | None = None,
+                  to_date: dt.date | None = None, q: str = "", u=Depends(member)):
+        # Preserve the legacy single-day default while allowing bounded invoice-history searches.
+        if from_date is None and to_date is None:
+            day = received_on or db.one("SELECT CURRENT_DATE AS d")["d"]
+            from_date = to_date = day
+        elif from_date is None:
+            from_date = to_date
+        elif to_date is None:
+            to_date = from_date
+        if from_date > to_date:
+            raise HTTPException(422, "from_date must be on or before to_date")
+        term = q.strip()[:120]
+        pattern = f"%{term}%"
         return db.all("""SELECT ps.id,ps.invoice_number,ps.created_at,ps.subtotal,ps.discount,ps.tax_amount,
                                  ps.tip_amount,ps.total,c.name AS customer,COUNT(i.id) AS item_count
                           FROM pos_sales ps LEFT JOIN customers c ON c.id=ps.customer_id AND c.spa_id=ps.spa_id
                           LEFT JOIN pos_sale_items i ON i.sale_id=ps.id AND i.spa_id=ps.spa_id
-                          WHERE ps.spa_id=%s AND ps.created_at::date=%s
-                          GROUP BY ps.id,c.name ORDER BY ps.created_at DESC LIMIT 200""", (u["spa"], day))
+                          WHERE ps.spa_id=%s AND ps.created_at::date >= %s AND ps.created_at::date <= %s
+                            AND (%s = '' OR ps.invoice_number ILIKE %s OR COALESCE(c.name,'') ILIKE %s)
+                          GROUP BY ps.id,c.name ORDER BY ps.created_at DESC LIMIT 500""",
+                       (u["spa"], from_date, to_date, term, pattern, pattern))
 
     @app.post("/api/pos/checkout", status_code=201)
     def pos_checkout(b: PosCheckoutIn, u=Depends(member)):
