@@ -69,152 +69,218 @@ def generated_at() -> dt.datetime:
 
 
 
-def pos_invoice_pdf(sale: dict, items: list[dict], tenders: list[dict], business: str) -> bytes:
-    """Branded POS tax invoice with immutable line snapshots and split-tender summary."""
-    from xml.sax.saxutils import escape
-
-    d = _Pdf(business, "POS Invoice", sale.get("invoice_number") or f"INV-{sale['id']:06d}",
-             subtitle="TAX INVOICE")
-    customer = escape(str(sale.get("customer") or "Walk-in customer"))
-    phone = escape(str(sale.get("phone") or ""))
-    gstin = str(sale.get("gstin") or "").strip()
-    created = escape(str(sale.get("created_at") or "")[:16].replace("T", " "))
-    d.text(f"<b>Customer:</b> {customer}" + (f" &nbsp; <b>Phone:</b> {phone}" if phone else ""))
-    invoice_details = f"<b>Invoice date:</b> {created}"
-    if gstin:
-        invoice_details += f" &nbsp; <b>GSTIN:</b> {escape(gstin)}"
-    d.text(invoice_details, muted=True)
-    if sale.get("spa_address"):
-        d.text(escape(str(sale["spa_address"])), muted=True)
-    rows = [["Item", "Qty", "Unit price", "Discount", "Tax", "Line total"]]
-    for x in items:
-        rows.append([
-            str(x.get("description") or "Item"),
-            str(x.get("quantity") or 1),
-            f"₹{float(x.get('unit_price') or 0):,.2f}",
-            f"₹{float(x.get('discount_amount') or 0):,.2f}",
-            f"₹{float(x.get('tax_amount') or 0):,.2f}",
-            f"₹{float(x.get('line_total') or 0):,.2f}",
-        ])
-    if len(rows) == 1:
-        rows.append(["—", "—", "—", "—", "—", "—"])
-    d.heading("Items and services")
-    d.table(rows, [166, 38, 78, 76, 65, 100], numeric=5)
-    d.heading("Invoice summary")
-    totals = [
-        ["Subtotal", f"₹{float(sale.get('subtotal') or 0):,.2f}"],
-        ["Discount", f"− ₹{float(sale.get('discount') or 0):,.2f}"],
-        [f"Tax ({float(sale.get('tax_rate') or 0):g}%)", f"₹{float(sale.get('tax_amount') or 0):,.2f}"],
-        ["Tip / gratuity", f"₹{float(sale.get('tip_amount') or 0):,.2f}"],
-        ["TOTAL PAID", f"₹{float(sale.get('total') or 0):,.2f}"],
-    ]
-    d.table([["Description", "Amount"], *totals], [365, 158], numeric=1, total=True)
-    if tenders:
-        d.heading("Payment received")
-        d.table([["Method", "Amount"]] + [[str(x["method"]).replace("_", " ").title(),
-                                           f"₹{float(x.get('amount') or 0):,.2f}"] for x in tenders],
-                 [365, 158], numeric=1)
-    d.text("Thank you for visiting. Please retain this invoice for your records.", muted=True)
-    return d.build()
 
 
-def plan_receipt_pdf(p: dict, business: str) -> bytes:
-    """PDF receipt for a paid membership-plan purchase."""
+def _branded_receipt_pdf(*, business: str, title: str, number: str, issued: str,
+                         customer: str, phone: str = "", address: str = "", gstin: str = "",
+                         logo_data_url: str = "", details: list | None = None,
+                         items: list | None = None, totals: list | None = None,
+                         payments: list | None = None, note: str = "") -> bytes:
+    """One consistent, branded A5 document system for every customer-facing receipt/invoice."""
     import base64
     import re
-    from io import BytesIO
     from xml.sax.saxutils import escape
     from reportlab.lib import colors
-    from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_RIGHT
+    from reportlab.lib.enums import TA_RIGHT
     from reportlab.lib.pagesizes import A5
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.lib.utils import ImageReader
     from reportlab.platypus import Image, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+    from io import BytesIO
 
     fonts()
-    out = io.BytesIO()
-    doc = SimpleDocTemplate(out, pagesize=A5, rightMargin=30, leftMargin=30, topMargin=28, bottomMargin=28)
-    ink, muted, line, accent = colors.HexColor("#171717"), colors.HexColor("#777777"), colors.HexColor("#dedede"), colors.HexColor("#0e6e6a")
+    ink, muted = colors.HexColor("#17212b"), colors.HexColor("#667085")
+    line, soft, accent = colors.HexColor("#e4e8ec"), colors.HexColor("#f4f7f7"), colors.HexColor("#0e6e6a")
     def st(name, **kw):
-        return ParagraphStyle(name, fontName="Inter", fontSize=8, leading=11, textColor=ink, **kw)
-    title = st("plan_title", fontName="Inter-Bold", fontSize=17, leading=20, alignment=TA_RIGHT)
-    small = st("plan_small", fontSize=7, leading=9, textColor=muted)
-    label = st("plan_label", fontName="Inter-Bold", fontSize=7, leading=9)
-    right = st("plan_right", alignment=TA_RIGHT)
-    body = st("plan_body")
+        base = dict(fontName="Inter", fontSize=8, leading=11, textColor=ink)
+        base.update(kw)
+        return ParagraphStyle(name, **base)
+    small = st("unified_small", fontSize=7, leading=9, textColor=muted)
+    body = st("unified_body")
+    right = st("unified_right", alignment=TA_RIGHT)
+    label = st("unified_label", fontName="Inter-SemiBold", fontSize=6.5, leading=8, textColor=muted)
+    heading = st("unified_heading", fontName="Inter-Bold", fontSize=16, leading=19, alignment=TA_RIGHT)
+    amount_style = st("unified_amount", fontName="Inter-Bold", fontSize=15, leading=18,
+                      alignment=TA_RIGHT, textColor=accent)
+    money = lambda v: "₹{:,.2f}".format(float(v or 0))
+    safe = lambda v: escape(str(v or ""))
     story = []
-    logo = None
-    data_url = p.get("logo_data_url") or ""
-    match = re.fullmatch(r"data:image/(?:png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})", data_url)
+    logo = ""
+    match = re.fullmatch(r"data:image/(?:png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})", logo_data_url or "")
     if match:
         try:
             raw = base64.b64decode(match.group(1), validate=True)
             reader = ImageReader(BytesIO(raw))
             iw, ih = reader.getSize()
-            scale = min(54 / max(iw, 1), 46 / max(ih, 1))
+            scale = min(52 / max(iw, 1), 42 / max(ih, 1))
             logo = Image(BytesIO(raw), width=iw * scale, height=ih * scale)
         except Exception:
-            logo = None
-    brand = [Paragraph(escape(business), st("plan_brand", fontName="Inter-Bold", fontSize=11, leading=14))]
-    if p.get("spa_address"):
-        brand.append(Paragraph(escape(str(p["spa_address"])), small))
-    if p.get("gstin"):
-        brand.append(Paragraph("GSTIN: " + escape(str(p["gstin"])), small))
-    header = Table([[logo or "", brand, Paragraph(p.get("receipt_title") or "PLAN PURCHASE<br/>RECEIPT", title)]],
-                   colWidths=[56, 180, 123])
+            logo = ""
+    brand = [Paragraph(safe(business), st("unified_brand", fontName="Inter-Bold", fontSize=12, leading=15))]
+    if address:
+        brand.append(Paragraph(safe(address).replace("\\n", "<br/>"), small))
+    if gstin:
+        brand.append(Paragraph("GSTIN: " + safe(gstin), small))
+    right_block = [Paragraph(safe(title).upper(), heading),
+                   Paragraph(safe(number) + "<br/>" + safe(issued), st("unified_meta", alignment=TA_RIGHT, fontSize=7, leading=9, textColor=muted))]
+    header = Table([[logo, brand, right_block]], colWidths=[52, 190, 126])
     header.setStyle(TableStyle([
-        ("VALIGN", (0,0), (-1,-1), "MIDDLE"), ("LEFTPADDING", (0,0), (-1,-1), 0),
-        ("RIGHTPADDING", (0,0), (-1,-1), 5), ("BOTTOMPADDING", (0,0), (-1,-1), 10),
-        ("LINEBELOW", (0,0), (-1,-1), 0.8, line),
+        ("VALIGN",(0,0),(-1,-1),"MIDDLE"), ("LEFTPADDING",(0,0),(-1,-1),0),
+        ("RIGHTPADDING",(0,0),(-1,-1),4), ("BOTTOMPADDING",(0,0),(-1,-1),10),
+        ("LINEBELOW",(0,0),(-1,-1),1,accent)
     ]))
     story += [header, Spacer(1, 12)]
-    receipt_no = p.get("receipt_number") or "MEM-{:06d}".format(int(p.get("id")))
-    paid_on = str(p.get("paid_at") or p.get("created_at") or "")[:16].replace("T", " ")
-    story.append(Table([
-        [Paragraph("RECEIPT NUMBER", label), Paragraph("PAYMENT DATE", label)],
-        [Paragraph(receipt_no, body), Paragraph(paid_on or "—", body)],
-    ], colWidths=[184, 184], style=TableStyle([
-        ("BACKGROUND", (0,0), (-1,0), colors.HexColor("#f1f1f1")),
-        ("VALIGN", (0,0), (-1,-1), "MIDDLE"), ("LEFTPADDING", (0,0), (-1,-1), 8),
-        ("RIGHTPADDING", (0,0), (-1,-1), 8), ("TOPPADDING", (0,0), (-1,-1), 6),
-        ("BOTTOMPADDING", (0,0), (-1,-1), 6),
-    ])))
-    story += [Spacer(1, 12), Paragraph("CUSTOMER DETAILS", label),
-              Paragraph(escape(str(p.get("customer") or "Customer")), body),
-              Paragraph("Phone: " + escape(str(p.get("phone") or "—")), small), Spacer(1, 12),
-              Paragraph("PURCHASED PLAN", label), Spacer(1, 5)]
-    unit = "hours" if p.get("plan_type") == "hours" else "rupees wallet"
-    details = [
-        ["Plan name", str(p.get("name") or "Membership plan")],
-        ["Plan type", unit.title()],
-        [("Top-up amount" if p.get("receipt_kind") == "topup" else "Purchased amount"), ("{:,.2f} {}".format(float(p.get("purchased_amount") or 0), "hrs" if p.get("plan_type") == "hours" else "₹"))],
-    ]
-    if p.get("receipt_kind") != "topup":
-        details.append(["Balance remaining", ("{:,.2f} {}".format(float(p.get("balance") or 0), "hrs" if p.get("plan_type") == "hours" else "₹"))])
-    details += [
-        ["Valid until", str(p.get("expires_on") or "No expiry")[:10]],
-        ["Payment method", str(p.get("payment_method") or "—").replace("_", " ").title()],
-    ]
-    if p.get("note"): details.append(["Note", str(p["note"])])
-    tbl = Table([[Paragraph(escape(a), small), Paragraph(escape(b), right)] for a,b in details], colWidths=[184,184])
-    tbl.setStyle(TableStyle([
-        ("LINEBELOW", (0,0), (-1,-1), 0.45, line), ("VALIGN", (0,0), (-1,-1), "MIDDLE"),
-        ("LEFTPADDING", (0,0), (-1,-1), 5), ("RIGHTPADDING", (0,0), (-1,-1), 5),
-        ("TOPPADDING", (0,0), (-1,-1), 7), ("BOTTOMPADDING", (0,0), (-1,-1), 7),
+    info = [[Paragraph("BILLED TO", label), Paragraph("DOCUMENT DETAILS", label)],
+            [Paragraph("<b>"+safe(customer)+"</b><br/>"+safe(phone), body),
+             Paragraph("Number: "+safe(number)+"<br/>Date: "+safe(issued), body)]]
+    if details:
+        for k, v in details:
+            info.append([Paragraph(safe(k), small), Paragraph(safe(v), right)])
+    info_table = Table(info, colWidths=[184,184])
+    info_table.setStyle(TableStyle([
+        ("BACKGROUND",(0,0),(-1,-1),soft),("VALIGN",(0,0),(-1,-1),"TOP"),
+        ("LEFTPADDING",(0,0),(-1,-1),8),("RIGHTPADDING",(0,0),(-1,-1),8),
+        ("TOPPADDING",(0,0),(-1,-1),6),("BOTTOMPADDING",(0,0),(-1,-1),6)
     ]))
-    story += [tbl, Spacer(1, 12)]
-    amount = float(p.get("price_paid") or 0)
-    total = Table([[Paragraph("TOTAL AMOUNT RECEIVED", label),
-                    Paragraph("₹" + f"{amount:,.2f}", st("plan_total", fontName="Inter-Bold", fontSize=15, leading=18,
-                                                          alignment=TA_RIGHT, textColor=accent))]], colWidths=[184,184])
-    total.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,-1),colors.HexColor("#f1f1f1")),
-                               ("LEFTPADDING",(0,0),(-1,-1),10),("RIGHTPADDING",(0,0),(-1,-1),10),
-                               ("TOPPADDING",(0,0),(-1,-1),10),("BOTTOMPADDING",(0,0),(-1,-1),10),
-                               ("VALIGN",(0,0),(-1,-1),"MIDDLE")]))
-    story += [total, Spacer(1, 16), Paragraph("Thank you for choosing us!", st("plan_thanks", fontName="Inter-Bold", alignment=TA_CENTER)),
-              Paragraph("This receipt confirms payment for the " + ("membership top-up" if p.get("receipt_kind") == "topup" else "membership plan") + " shown above.", st("plan_note", fontSize=6.5, leading=8, textColor=muted, alignment=TA_CENTER))]
+    story += [info_table, Spacer(1, 12)]
+    if items:
+        story.append(Paragraph("ITEMS & SERVICES", st("unified_items_heading",fontName="Inter-Bold",fontSize=8,leading=10)))
+        data = [[Paragraph(x, st("unified_th",fontName="Inter-SemiBold",fontSize=6.5,textColor=colors.white)) for x in
+                 ("DESCRIPTION","QTY","RATE","TAX","AMOUNT")]]
+        for item in items:
+            data.append([
+                Paragraph(safe(item[0]), small), Paragraph(safe(item[1]), right),
+                Paragraph(safe(item[2]), right), Paragraph(safe(item[3]), right),
+                Paragraph(safe(item[4]), right)
+            ])
+        tbl=Table(data,colWidths=[170,35,58,48,57],repeatRows=1)
+        tbl.setStyle(TableStyle([
+            ("BACKGROUND",(0,0),(-1,0),colors.HexColor("#17212b")),
+            ("VALIGN",(0,0),(-1,-1),"MIDDLE"),("LEFTPADDING",(0,0),(-1,-1),5),
+            ("RIGHTPADDING",(0,0),(-1,-1),5),("TOPPADDING",(0,0),(-1,-1),7),
+            ("BOTTOMPADDING",(0,0),(-1,-1),7),("LINEBELOW",(0,1),(-1,-1),.45,line),
+            ("ALIGN",(1,0),(-1,-1),"RIGHT")
+        ]))
+        story += [Spacer(1,5),tbl,Spacer(1,10)]
+    if totals:
+        rows=[]
+        for idx,(k,v,emphasis) in enumerate(totals):
+            rows.append([Paragraph(safe(k), st("unified_total_k_"+str(idx),fontName="Inter-Bold" if emphasis else "Inter",
+                                                   fontSize=8 if emphasis else 7.5,alignment=TA_RIGHT)),
+                         Paragraph(safe(v), st("unified_total_v_"+str(idx),fontName="Inter-Bold" if emphasis else "Inter",
+                                                   fontSize=10 if emphasis else 7.5,alignment=TA_RIGHT,
+                                                   textColor=accent if emphasis else ink))])
+        summary=Table(rows,colWidths=[235,133])
+        summary.setStyle(TableStyle([
+            ("BACKGROUND",(0,-1),(-1,-1),soft),("LINEABOVE",(0,-1),(-1,-1),.8,accent),
+            ("LEFTPADDING",(0,0),(-1,-1),8),("RIGHTPADDING",(0,0),(-1,-1),8),
+            ("TOPPADDING",(0,0),(-1,-1),6),("BOTTOMPADDING",(0,0),(-1,-1),6)
+        ]))
+        story += [summary,Spacer(1,10)]
+    if payments:
+        story.append(Paragraph("PAYMENT BREAKDOWN", st("unified_pay_heading",fontName="Inter-Bold",fontSize=8)))
+        payrows=[[Paragraph("METHOD",label),Paragraph("REFERENCE",label),Paragraph("AMOUNT",label)]]
+        for method,reference,amount in payments:
+            payrows.append([Paragraph(safe(method),small),Paragraph(safe(reference or "—"),small),Paragraph(money(amount),right)])
+        pt=Table(payrows,colWidths=[130,145,93],repeatRows=1)
+        pt.setStyle(TableStyle([("LINEBELOW",(0,0),(-1,-1),.4,line),("VALIGN",(0,0),(-1,-1),"MIDDLE"),
+                                ("LEFTPADDING",(0,0),(-1,-1),5),("RIGHTPADDING",(0,0),(-1,-1),5),
+                                ("TOPPADDING",(0,0),(-1,-1),5),("BOTTOMPADDING",(0,0),(-1,-1),5)]))
+        story += [pt,Spacer(1,12)]
+    story += [Paragraph(safe(note or "Thank you for choosing us. We appreciate your visit."), st("unified_note",fontSize=7,leading=9,textColor=muted,alignment=TA_RIGHT))]
+    out=BytesIO()
+    doc=SimpleDocTemplate(out,pagesize=A5,leftMargin=30,rightMargin=30,topMargin=26,bottomMargin=26,
+                          title=f"{business} - {title} {number}",author=business,creator="StudioDesk")
     doc.build(story)
     return out.getvalue()
+
+
+def receipt_pdf(p: dict, refunds: list, business: str) -> bytes:
+    """Branded, itemised receipt for an appointment payment, including refunds."""
+    received = dt.datetime.fromisoformat(str(p["received_at"]).replace(" ", "T")[:19])
+    appt = dt.datetime.fromisoformat(str(p["start_at"]).replace(" ", "T")[:19])
+    gross = float(p["amount"])
+    service_base = float(p.get("service_price") or gross)
+    invoice_total = service_base + float(p.get("tax_amount") or 0)
+    tax_paid = (gross * float(p.get("tax_amount") or 0) / invoice_total) if invoice_total else 0.0
+    base_paid = gross - tax_paid
+    refunded = sum(float(r["amount"]) for r in refunds)
+    net = gross - refunded
+    items = [[str(p.get("service") or "Spa service"), "1", f"₹{base_paid:,.2f}",
+              f"₹{tax_paid:,.2f}" if p.get("tax_applied") else "—", f"₹{gross:,.2f}"]]
+    for refund in refunds:
+        items.append(["Refund" + (": " + str(refund.get("reason") or "") if refund.get("reason") else ""),
+                      "1", "—", "—", "− ₹{:,.2f}".format(float(refund["amount"]))])
+    totals = [("Payment received", "₹{:,.2f}".format(gross), False)]
+    if p.get("tax_applied") and tax_paid:
+        totals.append((f"Included tax ({float(p.get('tax_rate') or 0):g}%)", "₹{:,.2f}".format(tax_paid), False))
+    if refunded:
+        totals.append(("Refunds", "− ₹{:,.2f}".format(refunded), False))
+    totals.append(("NET AMOUNT RECEIVED", "₹{:,.2f}".format(net), True))
+    return _branded_receipt_pdf(
+        business=business,title="Payment receipt",number=f"SP-{p['id']:06d}",
+        issued=received.strftime("%d %b %Y, %I:%M %p"),customer=p.get("customer") or "Customer",
+        phone=p.get("phone") or "",address=p.get("spa_address") or "",gstin=p.get("gstin") or "",
+        logo_data_url=p.get("logo_data_url") or "",
+        details=[("Appointment",appt.strftime("%d %b %Y, %I:%M %p")),
+                 ("Service",p.get("service") or "Spa service"),("Therapist",p.get("therapist") or "—"),
+                 ("Duration",_dur(p.get("duration_min"))),("Payment method",METHODS.get(p.get("method"),p.get("method","—")))],
+        items=items,totals=totals,note="Computer-generated payment receipt. Please retain it for your records."
+    )
+
+
+def pos_invoice_pdf(sale: dict, items: list[dict], tenders: list[dict], business: str) -> bytes:
+    """Branded POS tax invoice using the shared customer receipt design."""
+    rows=[]
+    for item in items:
+        rows.append([str(item.get("description") or "Item"),str(item.get("quantity") or 1),
+                     "₹{:,.2f}".format(float(item.get("unit_price") or 0)),
+                     "₹{:,.2f}".format(float(item.get("tax_amount") or 0)),
+                     "₹{:,.2f}".format(float(item.get("line_total") or 0))])
+    totals=[("Subtotal","₹{:,.2f}".format(float(sale.get("subtotal") or 0)),False),
+            ("Discount","− ₹{:,.2f}".format(float(sale.get("discount") or 0)),False),
+            (f"Tax ({float(sale.get('tax_rate') or 0):g}%)","₹{:,.2f}".format(float(sale.get("tax_amount") or 0)),False),
+            ("Tip / gratuity","₹{:,.2f}".format(float(sale.get("tip_amount") or 0)),False),
+            ("TOTAL PAID","₹{:,.2f}".format(float(sale.get("total") or 0)),True)]
+    return _branded_receipt_pdf(
+        business=business,title="Tax invoice",number=sale.get("invoice_number") or f"INV-{sale['id']:06d}",
+        issued=str(sale.get("created_at") or "")[:16].replace("T"," "),
+        customer=sale.get("customer") or "Walk-in customer",phone=sale.get("phone") or "",
+        address=sale.get("spa_address") or "",gstin=sale.get("gstin") or "",
+        logo_data_url=sale.get("logo_data_url") or "",
+        items=rows,totals=totals,
+        payments=[(str(x.get("method","")).replace("_"," ").title(),x.get("reference") or "",x.get("amount") or 0) for x in tenders],
+        note="Thank you for visiting. This invoice is generated electronically by StudioDesk."
+    )
+
+
+def plan_receipt_pdf(p: dict, business: str) -> bytes:
+    """Branded receipt for a paid membership purchase or top-up."""
+    topup = p.get("receipt_kind") == "topup"
+    amount_label = "Top-up amount" if topup else "Purchased amount"
+    unit = "hours" if p.get("plan_type") == "hours" else "₹ wallet"
+    quantity = "{:,.2f} {}".format(float(p.get("purchased_amount") or p.get("amount") or 0),
+                                   "hrs" if p.get("plan_type") == "hours" else "₹")
+    details=[("Membership",p.get("name") or "Membership plan"),("Plan type",unit.title()),
+             (amount_label,quantity)]
+    if not topup:
+        details.append(("Balance remaining","{:,.2f} {}".format(float(p.get("balance") or 0),
+                                                                "hrs" if p.get("plan_type") == "hours" else "₹")))
+    details += [("Valid until",str(p.get("expires_on") or "No expiry")[:10]),
+                ("Payment method",str(p.get("payment_method") or "—").replace("_"," ").title())]
+    if p.get("note"): details.append(("Note",p["note"]))
+    paid=float(p.get("price_paid") or 0)
+    return _branded_receipt_pdf(
+        business=business,title="Membership top-up receipt" if topup else "Membership receipt",
+        number=p.get("receipt_number") or ("TOP-{:06d}".format(int(p.get("id") or 0)) if topup else "MEM-{:06d}".format(int(p.get("id") or 0))),
+        issued=str(p.get("paid_at") or p.get("created_at") or "")[:16].replace("T"," "),
+        customer=p.get("customer") or "Customer",phone=p.get("phone") or "",
+        address=p.get("spa_address") or "",gstin=p.get("gstin") or "",
+        logo_data_url=p.get("logo_data_url") or "",details=details,
+        totals=[("TOTAL AMOUNT RECEIVED","₹{:,.2f}".format(paid),True)],
+        payments=[(str(p.get("payment_method") or "—").replace("_"," ").title(),"",paid)],
+        note="This receipt confirms payment for the membership transaction shown above."
+    )
 
 
 def file_name(business: str, doc: str, *parts: str) -> str:
