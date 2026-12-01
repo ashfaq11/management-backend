@@ -277,7 +277,8 @@ def plan_receipt_pdf(p: dict, business: str) -> bytes:
         issued=str(p.get("paid_at") or p.get("created_at") or "")[:16].replace("T"," "),
         customer=p.get("customer") or "Customer",phone=p.get("phone") or "",
         address=p.get("spa_address") or "",gstin=p.get("gstin") or "",
-        logo_data_url=p.get("logo_data_url") or "",details=details,
+        logo_data_url=p.get("logo_data_url") or "",
+        details=[("Spa contact",p.get("contact_phone") or "—"),("Spa email",p.get("contact_email") or "—"),*details],
         totals=[("TOTAL AMOUNT RECEIVED","₹{:,.2f}".format(paid),True)],
         payments=[(str(p.get("payment_method") or "—").replace("_"," ").title(),"",paid)],
         note="This receipt confirms payment for the membership transaction shown above."
