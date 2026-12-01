@@ -16,6 +16,7 @@ from pydantic import field_validator, BaseModel, Field
 from . import payroll, security
 from .audit import AuditMiddleware
 from . import insights
+from .idempotency import begin as begin_idempotency, finish as finish_idempotency
 from .db import Database, default_dsn
 
 MONTH = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
@@ -558,7 +559,7 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
 
     app.add_middleware(AuditMiddleware, db=db)
     app.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=["*"],
-                       allow_headers=["Authorization", "Content-Type", "X-Spa-Id"],
+                       allow_headers=["Authorization", "Content-Type", "X-Spa-Id", "Idempotency-Key"],
                        expose_headers=["Content-Disposition"],
                        max_age=3600)  # browsers reuse the preflight answer, so a cross-origin UI pays it once an hour
 
@@ -1793,9 +1794,12 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                        (u["spa"], from_date, to_date, term, pattern, pattern))
 
     @app.post("/api/pos/checkout", status_code=201)
-    def pos_checkout(b: PosCheckoutIn, u=Depends(member)):
+    def pos_checkout(b: PosCheckoutIn, idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"), u=Depends(member)):
         money = payroll.money
         with db.tx() as t:
+            cached, idem_id = begin_idempotency(t, u, "POST /api/pos/checkout", idempotency_key, b)
+            if cached is not None:
+                return cached
             appointment = None
             appointment_due = Decimal("0.00")
             customer_id = b.customer_id
@@ -1980,13 +1984,18 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                     payment_ids.append(pid)
             if service_remaining > Decimal("0.01"):
                 raise HTTPException(409, "The invoice did not settle the appointment balance")
-        return {"id":sid,"invoice_number":invoice_no,"subtotal":float(subtotal),"discount":float(discount),
-                "tax_amount":float(tax),"tip_amount":float(tip),"total":float(total),
-                "payment_ids":payment_ids,"membership_ids":plan_ids,"appointment_id":b.appointment_id}
+            result = {"id":sid,"invoice_number":invoice_no,"subtotal":float(subtotal),"discount":float(discount),
+                      "tax_amount":float(tax),"tip_amount":float(tip),"total":float(total),
+                      "payment_ids":payment_ids,"membership_ids":plan_ids,"appointment_id":b.appointment_id}
+            finish_idempotency(t, idem_id, result)
+        return result
 
     @app.post("/api/appointments/{aid}/payments", status_code=201)
-    def collect_payment(aid: int, b: PaymentIn, u=Depends(member)):
+    def collect_payment(aid: int, b: PaymentIn, idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"), u=Depends(member)):
         with db.tx() as t:
+            cached, idem_id = begin_idempotency(t, u, f"POST /api/appointments/{aid}/payments", idempotency_key, b)
+            if cached is not None:
+                return cached
             a = t.one("SELECT * FROM appointments WHERE id=%s AND spa_id=%s FOR UPDATE", (aid, u["spa"]))
             if not a:
                 raise HTTPException(404, "Appointment not found")
@@ -2000,7 +2009,9 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                            (u["spa"], aid, a["customer_id"], b.amount, b.method,
                             (b.reference or "").strip() or None, (b.note or "").strip() or None, u["id"]))
             remaining = round(due - float(b.amount), 2)
-        return {"id": pid, "receipt_number": f"SP-{pid:06d}", "balance_due": remaining}
+            result = {"id": pid, "receipt_number": f"SP-{pid:06d}", "balance_due": remaining}
+            finish_idempotency(t, idem_id, result)
+        return result
 
     @app.get("/api/payments")
     def payments(received_on: dt.date | None = None, u=Depends(member)):
@@ -2033,8 +2044,11 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                          (u["spa"], day, u["spa"], day))
 
     @app.post("/api/payments/{pid}/refunds", status_code=201)
-    def refund_payment(pid: int, b: RefundIn, u=Depends(admin)):
+    def refund_payment(pid: int, b: RefundIn, idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"), u=Depends(admin)):
         with db.tx() as t:
+            cached, idem_id = begin_idempotency(t, u, f"POST /api/payments/{pid}/refunds", idempotency_key, b)
+            if cached is not None:
+                return cached
             p = t.one("SELECT * FROM payments WHERE id=%s AND spa_id=%s FOR UPDATE", (pid, u["spa"]))
             if not p:
                 raise HTTPException(404, "Payment not found")
@@ -2052,7 +2066,45 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
             rid = t.insert("""INSERT INTO payment_refunds(spa_id,payment_id,amount,reason,refunded_by)
                               VALUES(%s,%s,%s,%s,%s)""",
                            (u["spa"], pid, b.amount, (b.reason or "").strip() or None, u["id"]))
-        return {"id": rid, "refundable_balance": round(remaining-float(b.amount),2)}
+            result = {"id": rid, "refundable_balance": round(remaining-float(b.amount),2)}
+            finish_idempotency(t, idem_id, result)
+        return result
+
+    @app.get("/api/payments/reconciliation")
+    def payment_reconciliation(date_from: dt.date | None = Query(None, alias="from"),
+                               date_to: dt.date | None = Query(None, alias="to"), u=Depends(admin)):
+        """Compare invoice totals with gross tenders; show refunds separately in the settlement totals."""
+        if date_from and date_to and date_from > date_to:
+            raise HTTPException(422, "from must be on or before to")
+        start, end = date_from or date_to, date_to or date_from
+        base = """WITH invoice_ledger AS (
+                    SELECT ps.id, ps.invoice_number, ps.created_at::date AS invoice_date, ps.total,
+                           COALESCE(pay.gross,0) AS gross_collected, COALESCE(ref.refunded,0) AS refunded,
+                           COALESCE(pay.gross,0)-COALESCE(ref.refunded,0) AS net_collected
+                    FROM pos_sales ps
+                    LEFT JOIN LATERAL (SELECT SUM(p.amount) AS gross FROM payments p
+                      WHERE p.pos_sale_id=ps.id AND p.spa_id=ps.spa_id) pay ON TRUE
+                    LEFT JOIN LATERAL (SELECT SUM(r.amount) AS refunded FROM payment_refunds r
+                      JOIN payments p ON p.id=r.payment_id AND p.spa_id=r.spa_id
+                      WHERE p.pos_sale_id=ps.id AND p.spa_id=ps.spa_id) ref ON TRUE
+                    WHERE ps.spa_id=%s AND (%s::date IS NULL OR ps.created_at::date >= %s)
+                      AND (%s::date IS NULL OR ps.created_at::date <= %s)
+                  )"""
+        args = (u["spa"], start, start, end, end)
+        mismatches = db.all(base + """ SELECT id,invoice_number,invoice_date,total,gross_collected,refunded,net_collected,
+                                      round((total-gross_collected)::numeric,2) AS difference
+                                      FROM invoice_ledger WHERE abs(total-gross_collected)>0.01
+                                      ORDER BY invoice_date DESC,id DESC LIMIT 500""", args)
+        totals = db.one(base + """ SELECT COUNT(*) AS invoice_count,COALESCE(SUM(total),0) AS invoice_total,
+                                  COALESCE(SUM(gross_collected),0) AS gross_collected,COALESCE(SUM(refunded),0) AS refunded,
+                                  COALESCE(SUM(net_collected),0) AS net_collected,
+                                  COUNT(*) FILTER (WHERE abs(total-gross_collected)>0.01) AS mismatch_count
+                                  FROM invoice_ledger""", args)
+        return {"from":start,"to":end,"invoice_count":int(totals["invoice_count"]),
+                "invoice_total":float(totals["invoice_total"]),"gross_collected":float(totals["gross_collected"]),
+                "refunded":float(totals["refunded"]),"net_collected":float(totals["net_collected"]),
+                "difference":round(float(totals["invoice_total"])-float(totals["gross_collected"]),2),
+                "mismatch_count":int(totals["mismatch_count"]),"mismatches":mismatches}
 
     @app.get("/api/payments/settlement")
     def payment_settlement(received_on: dt.date | None = None, u=Depends(member)):
