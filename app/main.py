@@ -1984,10 +1984,10 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                     payment_ids.append(pid)
             if service_remaining > Decimal("0.01"):
                 raise HTTPException(409, "The invoice did not settle the appointment balance")
-        result = {"id":sid,"invoice_number":invoice_no,"subtotal":float(subtotal),"discount":float(discount),
-                  "tax_amount":float(tax),"tip_amount":float(tip),"total":float(total),
-                  "payment_ids":payment_ids,"membership_ids":plan_ids,"appointment_id":b.appointment_id}
-        finish_idempotency(t, idem_id, result)
+            result = {"id":sid,"invoice_number":invoice_no,"subtotal":float(subtotal),"discount":float(discount),
+                      "tax_amount":float(tax),"tip_amount":float(tip),"total":float(total),
+                      "payment_ids":payment_ids,"membership_ids":plan_ids,"appointment_id":b.appointment_id}
+            finish_idempotency(t, idem_id, result)
         return result
 
     @app.post("/api/appointments/{aid}/payments", status_code=201)
