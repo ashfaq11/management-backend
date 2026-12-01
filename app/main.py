@@ -2108,7 +2108,7 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
     def customer_plan_receipt(cid: int, pid: int, u=Depends(member)):
         """Receipt for a paid membership-plan purchase; scoped to the signed-in spa and customer."""
         p = db.one("""SELECT cp.*, c.name AS customer, c.phone, sp.name AS spa_name,
-                             sp.logo_data_url, sp.address AS spa_address, sp.gstin
+                             sp.logo_data_url, sp.address AS spa_address, sp.gstin, sp.contact_phone, sp.contact_email
                       FROM customer_plans cp
                       JOIN customers c ON c.id=cp.customer_id AND c.spa_id=cp.spa_id
                       JOIN spas sp ON sp.id=cp.spa_id
