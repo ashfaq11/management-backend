@@ -21,9 +21,9 @@ BEGIN
   );
   v_record_id := NULLIF(v_row->>'id','')::BIGINT;
   v_amount := COALESCE(
-    NULLIF(v_row->>'amount','')::NUMERIC,
     NULLIF(v_row->>'total','')::NUMERIC,
-    NULLIF(v_row->>'price_paid','')::NUMERIC
+    NULLIF(v_row->>'price_paid','')::NUMERIC,
+    NULLIF(v_row->>'amount','')::NUMERIC
   );
   v_action := CASE TG_TABLE_NAME
     WHEN 'payments' THEN 'Payment'
