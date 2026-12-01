@@ -224,7 +224,7 @@ def receipt_pdf(p: dict, refunds: list, business: str) -> bytes:
         logo_data_url=p.get("logo_data_url") or "",
         details=[("Appointment",appt.strftime("%d %b %Y, %I:%M %p")),
                  ("Service",p.get("service") or "Spa service"),("Therapist",p.get("therapist") or "—"),
-                 ("Duration",_dur(p.get("duration_min"))),("Payment method",METHODS.get(p.get("method"),p.get("method","—")))],
+                 ("Duration",_dur(p.get("duration_min"))),("Payment method",METHODS.get(p.get("method"),p.get("method","—"))),\n                 ("Payment reference",p.get("reference") or "—"),("Spa contact",p.get("spa_contact_phone") or "—"),\n                 ("Spa email",p.get("spa_contact_email") or "—")],
         items=items,totals=totals,note="Computer-generated payment receipt. Please retain it for your records."
     )
 
