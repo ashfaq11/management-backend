@@ -580,7 +580,7 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
         if u["role"] == "superadmin" and x_spa_id is not None:
             p = db.one("SELECT id,name FROM spas WHERE id=%s", (x_spa_id,))
             if not p:
-                raise HTTPException(404, "Spa not found")
+                raise HTTPException(404, "Business not found")
             u["spa"], u["spa_name"] = p["id"], p["name"]
         request.state.audit_user = {k: u.get(k) for k in ("id", "username", "role", "spa")}
         return u
@@ -588,7 +588,7 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
     def member(u=Depends(current_user)):
         """Anyone working inside one spa (a superadmin must pick one first). An expired spa's users get 402."""
         if u["spa"] is None:
-            raise HTTPException(400, "Choose a spa first")
+            raise HTTPException(400, "Choose a business first")
         if u["role"] != "superadmin" and u.get("spa_expired"):
             raise HTTPException(402, "Your subscription has ended. Please renew to continue.")
         return u
@@ -643,7 +643,7 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                                   VALUES(%s, CURRENT_DATE, CURRENT_DATE + %s, true, {",".join(["%s"] * len(PROFILE))})""",
                                (b.spa_name.strip(), cfg["trial_days"], *profile_values(b)))
             except pgerr.UniqueViolation:
-                raise HTTPException(409, "A spa with this name already exists")
+                raise HTTPException(409, "A business with this name already exists")
             try:
                 t.insert("INSERT INTO users(username,password_hash,role,spa_id) VALUES(%s,%s,'admin',%s)",
                          (b.username.strip(), security.hash_password(b.password), sid))
@@ -696,7 +696,7 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                                   VALUES(%s,%s,%s,%s,{",".join(["%s"] * len(PROFILE))})""",
                                (b.name.strip(), b.plan_start or dt.date.today(), b.plan_end, b.is_trial, *profile_values(b)))
             except pgerr.UniqueViolation:
-                raise HTTPException(409, "A spa with this name already exists")
+                raise HTTPException(409, "A business with this name already exists")
             try:
                 uid = t.insert("INSERT INTO users(username,password_hash,role,spa_id) VALUES(%s,%s,'admin',%s)",
                                (b.admin_username.strip(), security.hash_password(b.admin_password), sid))
@@ -712,9 +712,9 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                     raise HTTPException(422, "End date must be after the start date")
                 if not t.run("""UPDATE spas SET name=%s, is_active=%s, plan_start=%s, plan_end=%s, is_trial=%s WHERE id=%s""",
                              (b.name.strip(), b.is_active, b.plan_start, b.plan_end, b.is_trial, sid)):
-                    raise HTTPException(404, "Spa not found")
+                    raise HTTPException(404, "Business not found")
             except pgerr.UniqueViolation:
-                raise HTTPException(409, "A spa with this name already exists")
+                raise HTTPException(409, "A business with this name already exists")
             if not b.is_active:
                 t.run("DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE spa_id=%s)", (sid,))
         return {"id": sid}
@@ -723,7 +723,7 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
     def get_spa_logo(u=Depends(member)):
         row = db.one("SELECT logo_data_url FROM spas WHERE id=%s", (u["spa"],))
         if not row:
-            raise HTTPException(404, "Spa not found")
+            raise HTTPException(404, "Business not found")
         return {"logo_data_url": row["logo_data_url"]}
 
     @app.put("/api/spa/logo")
@@ -732,14 +732,14 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
         if value is not None and not re.fullmatch(r"data:image/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}", value):
             raise HTTPException(422, "Logo must be a PNG, JPEG or WebP image")
         if not db.run("UPDATE spas SET logo_data_url=%s WHERE id=%s", (value, u["spa"])):
-            raise HTTPException(404, "Spa not found")
+            raise HTTPException(404, "Business not found")
         return {"logo_data_url": value}
 
     @app.get("/api/spa/profile")
     def get_spa_profile(u=Depends(member)):
         row = db.one(f"SELECT name, {','.join(PROFILE)} FROM spas WHERE id=%s", (u["spa"],))
         if not row:
-            raise HTTPException(404, "Spa not found")
+            raise HTTPException(404, "Business not found")
         row["complete"] = all(row.get(k) not in (None, "") for k in ("contact_phone", "address", "rooms", "therapist_count", "owner_name", "owner_phone"))
         return row
 
@@ -765,14 +765,14 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
     def get_spa_receipt_details(u=Depends(member)):
         row = db.one("SELECT address FROM spas WHERE id=%s", (u["spa"],))
         if not row:
-            raise HTTPException(404, "Spa not found")
+            raise HTTPException(404, "Business not found")
         return {"address": row["address"]}
 
     @app.put("/api/spa/receipt-details")
     def set_spa_receipt_details(b: SpaReceiptDetailsUpdate, u=Depends(admin)):
         address = (b.address or "").strip() or None
         if not db.run("UPDATE spas SET address=%s WHERE id=%s", (address, u["spa"])):
-            raise HTTPException(404, "Spa not found")
+            raise HTTPException(404, "Business not found")
         return {"address": address}
 
     # ---- users: superadmin manages everyone; an admin manages the staff of their own spa ----
@@ -804,7 +804,7 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
         else:
             spa = None if b.role == "superadmin" else (b.spa_id or me["spa"])
             if b.role != "superadmin" and (not spa or not db.one("SELECT 1 FROM spas WHERE id=%s", (spa,))):
-                raise HTTPException(422, "Choose the spa for this login")
+                raise HTTPException(422, "Choose the business for this login")
         try:
             return {"id": db.insert("INSERT INTO users(username,password_hash,role,spa_id) VALUES(%s,%s,%s,%s)",
                                     (b.username.strip(), security.hash_password(b.password), b.role, spa))}
@@ -997,7 +997,7 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                     th = t.one("SELECT id FROM therapists WHERE id=%s AND spa_id=%s", (x.therapist_id, u["spa"]))
                     sv = t.one("SELECT * FROM services WHERE id=%s AND spa_id=%s", (x.service_id, u["spa"]))
                     if not th or not sv:
-                        raise HTTPException(404, "Therapist or service not found for this spa")
+                        raise HTTPException(404, "Therapist or service not found for this business")
                     start = dt.datetime.combine(x.on_date, x.time)
                     minutes = x.duration_min or int(sv["duration_min"])
                     price = sv["price"] if x.price is None else x.price
@@ -3479,7 +3479,7 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                 " ORDER BY CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END,t.updated_at DESC",
                 args)
         if not u["spa_id"]:
-            raise HTTPException(400, "A spa account is required to view support tickets")
+            raise HTTPException(400, "A business account is required to view support tickets")
         where, args = (" AND status=%s", (status,)) if status else ("", ())
         return db.all(
             """SELECT id,spa_id,created_by,subject,category,priority,status,assigned_to,resolution,created_at,updated_at,resolved_at
@@ -3489,7 +3489,7 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
     @app.post("/api/support/tickets", status_code=201)
     def create_support_ticket(b: SupportTicketIn, u=Depends(current_user)):
         if not u["spa_id"] or u["role"] == "superadmin":
-            raise HTTPException(400, "Select a spa account before raising a ticket")
+            raise HTTPException(400, "Select a business account before raising a ticket")
         with db.tx() as t:
             tid = t.insert(
                 """INSERT INTO support_tickets(spa_id,created_by,subject,category,priority)

@@ -206,7 +206,7 @@ def receipt_pdf(p: dict, refunds: list, business: str) -> bytes:
     base_paid = gross - tax_paid
     refunded = sum(float(r["amount"]) for r in refunds)
     net = gross - refunded
-    items = [[str(p.get("service") or "Spa service"), "1", f"₹{base_paid:,.2f}", "—",
+    items = [[str(p.get("service") or "Service"), "1", f"₹{base_paid:,.2f}", "—",
               f"₹{tax_paid:,.2f}" if p.get("tax_applied") else "—", f"₹{gross:,.2f}"]]
     for refund in refunds:
         items.append(["Refund" + (": " + str(refund.get("reason") or "") if refund.get("reason") else ""),
@@ -223,8 +223,10 @@ def receipt_pdf(p: dict, refunds: list, business: str) -> bytes:
         phone=p.get("phone") or "",address=p.get("spa_address") or "",gstin=p.get("gstin") or "",
         logo_data_url=p.get("logo_data_url") or "",
         details=[("Appointment",appt.strftime("%d %b %Y, %I:%M %p")),
-                 ("Service",p.get("service") or "Spa service"),("Therapist",p.get("therapist") or "—"),
-                 ("Duration",_dur(p.get("duration_min"))),("Payment method",METHODS.get(p.get("method"),p.get("method","—"))),\n                 ("Payment reference",p.get("reference") or "—"),("Spa contact",p.get("spa_contact_phone") or "—"),\n                 ("Spa email",p.get("spa_contact_email") or "—")],
+                 ("Service",p.get("service") or "Service"),("Therapist",p.get("therapist") or "—"),
+                 ("Duration",_dur(p.get("duration_min"))),("Payment method",METHODS.get(p.get("method"),p.get("method","—"))),
+                 ("Payment reference",p.get("reference") or "—"),("Contact",p.get("spa_contact_phone") or "—"),
+                 ("Email",p.get("spa_contact_email") or "—")],
         items=items,totals=totals,note="Computer-generated payment receipt. Please retain it for your records."
     )
 
@@ -249,7 +251,7 @@ def pos_invoice_pdf(sale: dict, items: list[dict], tenders: list[dict], business
         customer=sale.get("customer") or "Walk-in customer",phone=sale.get("phone") or "",
         address=sale.get("spa_address") or "",gstin=sale.get("gstin") or "",
         logo_data_url=sale.get("logo_data_url") or "",
-        details=[("Spa contact",sale.get("contact_phone") or "—"),("Spa email",sale.get("contact_email") or "—")],
+        details=[("Contact",sale.get("contact_phone") or "—"),("Email",sale.get("contact_email") or "—")],
         items=rows,totals=totals,
         payments=[(str(x.get("method","")).replace("_"," ").title(),x.get("reference") or "",x.get("amount") or 0) for x in tenders],
         note="Thank you for visiting. This invoice is generated electronically by StudioDesk."
@@ -279,7 +281,7 @@ def plan_receipt_pdf(p: dict, business: str) -> bytes:
         customer=p.get("customer") or "Customer",phone=p.get("phone") or "",
         address=p.get("spa_address") or "",gstin=p.get("gstin") or "",
         logo_data_url=p.get("logo_data_url") or "",
-        details=[("Spa contact",p.get("contact_phone") or "—"),("Spa email",p.get("contact_email") or "—"),*details],
+        details=[("Contact",p.get("contact_phone") or "—"),("Email",p.get("contact_email") or "—"),*details],
         totals=[("TOTAL AMOUNT RECEIVED","₹{:,.2f}".format(paid),True)],
         payments=[(str(p.get("payment_method") or "—").replace("_"," ").title(),"",paid)],
         note="This receipt confirms payment for the membership transaction shown above."
@@ -713,7 +715,7 @@ def receipt_pdf(p: dict, refunds: list, business: str) -> bytes:
              Paragraph("RATE", style("th4", fontName="Inter-Bold", fontSize=6.5, alignment=TA_RIGHT, textColor=colors.white)),
              Paragraph("TAX", style("th5", fontName="Inter-Bold", fontSize=6.5, alignment=TA_RIGHT, textColor=colors.white)),
              Paragraph("AMOUNT", style("th6", fontName="Inter-Bold", fontSize=6.5, alignment=TA_RIGHT, textColor=colors.white))],
-            [Paragraph("1", body), Paragraph(f"<b>{e(p.get('service') or 'Spa service')}</b><br/><font color='#777777' size='6.5'>Payment received · {appt:%d %b %Y}</font>", body),
+            [Paragraph("1", body), Paragraph(f"<b>{e(p.get('service') or 'Service')}</b><br/><font color='#777777' size='6.5'>Payment received · {appt:%d %b %Y}</font>", body),
              Paragraph("1", right), Paragraph(money(base_paid), right), Paragraph(money(tax_paid) if p.get("tax_applied") else "—", right), Paragraph(money(gross), right)]]
     for idx, refund in enumerate(refunds, 2):
         desc = "Refund" + (f" · {e(refund.get('reason') or '')}" if refund.get("reason") else "")
