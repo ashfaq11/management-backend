@@ -152,6 +152,9 @@ def answer_question(*, key: str, question: str, history: list[AskTurn], context:
         "contents": contents,
         "generationConfig": {"temperature": 0.2, "maxOutputTokens": 1200},
     }
+    payload["systemInstruction"]["parts"][0]["text"] += (
+        "\\n\\nLive business snapshot (JSON): " + json.dumps(context, ensure_ascii=False, default=str)
+    )
     try:
         response = httpx.post(url, headers={"x-goog-api-key": key}, json=payload, timeout=30.0)
         if response.status_code in (400, 401, 403):
