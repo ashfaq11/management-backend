@@ -129,7 +129,7 @@ def business_context(db, spa_id: int) -> dict:
 
 
 def answer_question(*, key: str, question: str, history: list[AskTurn], context: dict) -> str:
-    model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+    model = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
     url = "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent"
     contents = []
     for turn in history[-10:]:
@@ -159,6 +159,8 @@ def answer_question(*, key: str, question: str, history: list[AskTurn], context:
         response = httpx.post(url, headers={"x-goog-api-key": key}, json=payload, timeout=30.0)
         if response.status_code in (400, 401, 403):
             raise HTTPException(503, "The Gemini API key was refused. An admin can update it in Account settings.")
+        if response.status_code == 404:
+            raise HTTPException(503, f"The Gemini model {model} is not available to this key. Set GEMINI_MODEL to a current model.")
         if response.status_code == 429:
             raise HTTPException(503, "Gemini is busy or the API quota is exhausted. Please try again shortly.")
         response.raise_for_status()
