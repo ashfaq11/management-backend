@@ -3243,22 +3243,10 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
         """Any on-screen table as a branded PDF or Excel file (the page sends what it shows)."""
         name = payroll.file_name(u["spa_name"], b.title, b.period or dt.date.today().isoformat())
         if ext == "pdf":
-            return Response(payroll.table_pdf(u["spa_name"], b.title, b.period, b.columns, b.rows), media_type="application/pdf",
+            return Response(payroll.table_pdf(u["spa_name"], b.title, b.period, b.columns, b.rows, generated_by=u.get("username", "")), media_type="application/pdf",
                             headers={"Content-Disposition": f'attachment; filename="{name}.pdf"'})
-        from openpyxl import Workbook
-        from openpyxl.styles import Font, PatternFill
-        wb = Workbook(); ws = wb.active; ws.title = b.title[:31]
-        ws.append([u["spa_name"]]); ws["A1"].font = Font(bold=True, size=14)
-        ws.append([f"{b.title}  ·  {b.period}  ·  generated {payroll.generated_at():%d %b %Y %H:%M} IST"]); ws.append([])
-        ws.append(b.columns)
-        for c in ws[4]:
-            c.font, c.fill = Font(bold=True, color="FFFFFF"), PatternFill("solid", fgColor="0E6E6A")
-        for row in b.rows:
-            ws.append([v if isinstance(v, (int, float)) or v is None else str(v) for v in row])
-        for i, col in enumerate(b.columns, 1):
-            ws.column_dimensions[chr(64 + i) if i <= 26 else "Z"].width = max(12, len(col) + 4)
-        out = io.BytesIO(); wb.save(out)
-        return Response(out.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        body = payroll.report_workbook(u["spa_name"], b.title, b.period, b.columns, b.rows, u.get("username", ""))
+        return Response(body, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                         headers={"Content-Disposition": f'attachment; filename="{name}.xlsx"'})
 
     @app.get("/api/reports/overview")
@@ -3361,27 +3349,17 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
             vals = {str(x[0]).strip(): x[1] for x in r["rows"] if len(x) > 1}
             pick = [(k, vals[k]) for k in ("Total received", "Completed", "Service revenue", "Net profit", "Expenses") if k in vals]
             kp = [(k, (f"\u20b9{float(v):,.0f}" if isinstance(v, float) or k != "Completed" else str(v))) for k, v in pick][:4]
-            body = payroll.table_pdf(u["spa_name"], r["title"], r["period"], r["columns"], r["rows"], kpis=kp)
+            body = payroll.table_pdf(u["spa_name"], r["title"], r["period"], r["columns"], r["rows"], kpis=kp, generated_by=u.get("username", ""))
             return Response(body, media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{name}.pdf"'})
-        from openpyxl import Workbook
-        from openpyxl.styles import Font
-        wb = Workbook(); ws = wb.active; ws.title = r["title"]
-        ws.append([u["spa_name"]]); ws["A1"].font = Font(bold=True, size=14)
-        ws.append([f"{r['title']} · {r['period']} · generated {payroll.generated_at():%d %b %Y %H:%M} IST"]); ws.append([])
-        for row in r["rows"]:
-            ws.append(row)
-            if row[1] == "":
-                ws.cell(ws.max_row, 1).font = Font(bold=True)
-        ws.column_dimensions["A"].width = 34; ws.column_dimensions["B"].width = 16
-        out = io.BytesIO(); wb.save(out)
-        return Response(out.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        body = payroll.report_workbook(u["spa_name"], r["title"], r["period"], r["columns"], r["rows"], u.get("username", ""))
+        return Response(body, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                         headers={"Content-Disposition": f'attachment; filename="{name}.xlsx"'})
 
     @app.get("/api/reports/insights/{kind}/pdf")
     def insight_pdf(kind: str, month: str | None = Query(None), date_from: dt.date | None = Query(None, alias="from"),
                     date_to: dt.date | None = Query(None, alias="to"), days: int = Query(30, ge=1, le=365), u=Depends(admin)):
         r = insight(kind, month, date_from, date_to, days, u)
-        pdf = payroll.table_pdf(u["spa_name"], r["title"], f"{r['from']} to {r['to']}", r["columns"], r["rows"], r.get("total"))
+        pdf = payroll.table_pdf(u["spa_name"], r["title"], f"{r['from']} to {r['to']}", r["columns"], r["rows"], r.get("total"), generated_by=u.get("username", ""))
         name = payroll.file_name(u["spa_name"], r["title"], month or f"{r['from']}_to_{r['to']}")
         return Response(pdf, media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{name}.pdf"'})
 
@@ -3389,23 +3367,9 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
     def insight_xlsx(kind: str, month: str | None = Query(None), date_from: dt.date | None = Query(None, alias="from"),
                      date_to: dt.date | None = Query(None, alias="to"), days: int = Query(30, ge=1, le=365), u=Depends(admin)):
         r = insight(kind, month, date_from, date_to, days, u)
-        from openpyxl import Workbook
-        from openpyxl.styles import Font, PatternFill
-        wb = Workbook(); ws = wb.active; ws.title = r["title"][:31]
-        ws.append([u["spa_name"]]); ws["A1"].font = Font(bold=True, size=14)
-        ws.append([f"{r['title']}  ·  {r['from']} to {r['to']}  ·  generated {payroll.generated_at():%d %b %Y %H:%M} IST"])
-        ws.append([]); ws.append(r["columns"])
-        for c in ws[4]:
-            c.font, c.fill = Font(bold=True, color="FFFFFF"), PatternFill("solid", fgColor="0E6E6A")
-        for row in r["rows"]:
-            ws.append(row)
-        if r.get("total"):
-            ws.append(r["total"])
-        for i, col in enumerate(r["columns"], 1):
-            ws.column_dimensions[chr(64 + i)].width = max(12, len(col) + 4)
-        out = io.BytesIO(); wb.save(out)
+        body = payroll.report_workbook(u["spa_name"], r["title"], f"{r['from']} to {r['to']}", r["columns"], r["rows"], u.get("username", ""), r.get("total"))
         name = payroll.file_name(u["spa_name"], r["title"], month or f"{r['from']}_to_{r['to']}")
-        return Response(out.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        return Response(body, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                         headers={"Content-Disposition": f'attachment; filename="{name}.xlsx"'})
 
     @app.get("/api/audit")
