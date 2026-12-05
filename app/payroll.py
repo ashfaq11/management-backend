@@ -491,8 +491,8 @@ def amt(v) -> str:
     return f"{float(v):,.2f}"
 
 
-def payslip_pdf(p: dict, business: str) -> bytes:
-    d = _Pdf(business, "Payslip", period_label(p["month"]), p["therapist"])
+def payslip_pdf(p: dict, business: str, generated_by: str = "") -> bytes:
+    d = _Pdf(business, "Payslip", period_label(p["month"]), p["therapist"], generated_by=generated_by)
     d.kpis([("Net pay", f"₹{amt(p['net_pay'])}"), ("Fixed salary", f"₹{amt(p['fixed_salary'])}"),
             ("Incentive", f"₹{amt(p['incentive'] + p.get('extra_incentive', 0))}"),
             ("Services done", str(p["services_count"]))])
