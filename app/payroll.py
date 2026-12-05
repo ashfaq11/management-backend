@@ -522,13 +522,13 @@ def payslip_pdf(p: dict, business: str) -> bytes:
     return d.build()
 
 
-def report_pdf(r: dict, business: str) -> bytes:
+def report_pdf(r: dict, business: str, generated_by: str = "") -> bytes:
     """The revenue report: KPIs, money collected and profit, by service, by therapist, every service, plan sales."""
     filters = [r[k] for k in ("therapist", "customer", "service") if r.get(k)]
     if r.get("method"):
         filters.append({"plan": "Paid from plan", "unpaid": "Unpaid"}.get(r["method"], METHODS.get(r["method"], r["method"])))
     d = _Pdf(business, "Revenue report", period_label(r.get("month"), r.get("from"), r.get("to")),
-             " / ".join(filters) or "All therapists")
+             " / ".join(filters) or "All therapists", generated_by=generated_by)
     tiles = [("Service revenue", f"₹{amt(r['revenue'])}"), ("Product Revenue", f"₹{amt(r.get('retail_sales', 0))}"),
              ("Services done", str(r["services_count"])),
              ("Service time", f"{r.get('minutes', 0) // 60} h" + (f" {r.get('minutes', 0) % 60} min" if r.get('minutes', 0) % 60 else ""))]
@@ -791,7 +791,7 @@ def settlement_pdf(r: dict, lines: list, business: str) -> bytes:
     return d.build()
 
 
-def report_xlsx(r: dict, business: str) -> bytes:
+def report_xlsx(r: dict, business: str, generated_by: str = "") -> bytes:
     """The revenue report as an Excel workbook: Summary, Services done, By therapist, Plan sales."""
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
@@ -800,13 +800,27 @@ def report_xlsx(r: dict, business: str) -> bytes:
     wb = Workbook()
     head = Font(bold=True, color="FFFFFF")
     fill = PatternFill("solid", fgColor="0E6E6A")
+    period_text = period_label(r.get("month"), r.get("from"), r.get("to"))
+    generated_text = f"Generated: {generated_at():%d %b %Y, %I:%M:%S %p} IST  |  Prepared by: {generated_by or 'Authorized user'}"
     money = "#,##0.00"
 
     def sheet(ws, title, header, rows, money_cols=(), total=None):
         ws.title = title
+        ws.sheet_view.showGridLines = False
+        ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=len(header))
+        ws.cell(1, 1, business).font = Font(name="Aptos Display", size=18, bold=True, color="FFFFFF")
+        ws.cell(1, 1).fill = PatternFill("solid", fgColor="123047")
+        ws.row_dimensions[1].height = 32
+        ws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=len(header))
+        ws.cell(2, 1, title).font = Font(name="Aptos", size=13, bold=True, color="0E6E6A")
+        ws.merge_cells(start_row=3, start_column=1, end_row=3, end_column=len(header))
+        ws.cell(3, 1, f"Period: {period_text}").font = Font(size=10, color="344054")
+        ws.merge_cells(start_row=4, start_column=1, end_row=4, end_column=len(header))
+        ws.cell(4, 1, generated_text).font = Font(size=9, italic=True, color="667085")
+        ws.append([])
         ws.append(header)
-        for c in ws[1]:
-            c.font, c.fill, c.alignment = head, fill, Alignment(vertical="center")
+        for c in ws[6]:
+            c.font, c.fill, c.alignment = head, fill, Alignment(vertical="center", wrap_text=True)
         for row in rows:
             ws.append(row)
         if total:
@@ -814,12 +828,17 @@ def report_xlsx(r: dict, business: str) -> bytes:
             for c in ws[ws.max_row]:
                 c.font = Font(bold=True)
         for col in money_cols:
-            for (cell,) in ws.iter_rows(min_row=2, min_col=col, max_col=col):
+            for (cell,) in ws.iter_rows(min_row=7, min_col=col, max_col=col):
                 cell.number_format = money
         for i, _ in enumerate(header, 1):
             width = max(len(str(c.value or "")) for (c,) in ws.iter_rows(min_col=i, max_col=i))
             ws.column_dimensions[get_column_letter(i)].width = min(max(width + 2, 10), 40)
-        ws.freeze_panes = "A2"
+        ws.freeze_panes = "A7"
+        ws.auto_filter.ref = f"A6:{get_column_letter(len(header))}{ws.max_row}"
+        ws.sheet_properties.pageSetUpPr.fitToPage = True
+        ws.page_setup.fitToWidth = 1; ws.page_setup.fitToHeight = 0; ws.page_setup.orientation = "landscape"
+        ws.print_title_rows = "1:6"
+        ws.oddFooter.right.text = "Page &P of &N"
 
     ws = wb.active
     period = period_label(r.get("month"), r.get("from"), r.get("to"))
