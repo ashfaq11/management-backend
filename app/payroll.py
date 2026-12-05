@@ -330,14 +330,14 @@ class _Pdf:
     time; KPI tiles; striped tables; and a footer with page numbers."""
     ACC, GOLD, INK, MUT, LINE, SOFT = "#0e6e6a", "#b7791f", "#0f1c2e", "#5b6b7f", "#e3e8ee", "#f4f6f8"
 
-    def __init__(self, business: str, title: str, period: str, subtitle: str = ""):
+    def __init__(self, business: str, title: str, period: str, subtitle: str = "", generated_by: str = ""):
         from reportlab.lib import colors
         from reportlab.lib.enums import TA_RIGHT
         from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 
         fonts()
         self.c = colors
-        self.business, self.title, self.period, self.subtitle = business, title, period, subtitle
+        self.business, self.title, self.period, self.subtitle, self.generated_by = business, title, period, subtitle, generated_by
         self.when = generated_at().strftime("%d %b %Y, %I:%M %p IST")
         base = ParagraphStyle("b", parent=getSampleStyleSheet()["Normal"], fontName="Inter")
         self.st = {
@@ -371,6 +371,8 @@ class _Pdf:
         canvas.setFillColor(c.HexColor(self.MUT))
         canvas.setFont("Inter", 7.5)
         canvas.drawRightString(w - 36, h - 54, f"Generated {self.when}")
+        canvas.setFont("Inter", 7)
+        canvas.drawString(36, h - 82, f"Prepared by: {self.generated_by or 'Authorized user'}")
         canvas.setStrokeColor(c.HexColor(self.LINE))
         canvas.setLineWidth(.8)
         canvas.line(36, h - 68, w - 36, h - 68)
@@ -432,7 +434,7 @@ class _Pdf:
         from reportlab.lib.pagesizes import A4
         from reportlab.platypus import SimpleDocTemplate
         buf = io.BytesIO()
-        doc = SimpleDocTemplate(buf, pagesize=pagesize or A4, leftMargin=36, rightMargin=36, topMargin=86, bottomMargin=54,
+        doc = SimpleDocTemplate(buf, pagesize=pagesize or A4, leftMargin=36, rightMargin=36, topMargin=98, bottomMargin=54,
                                 title=f"{self.business} - {self.title} - {self.period}", author=self.business,
                                 subject=self.title, creator="StudioDesk")
         doc.build(self.flow, onFirstPage=self._page, onLaterPages=self._page, canvasmaker=_numbered_canvas(self.MUT))
@@ -903,7 +905,56 @@ def nice(v) -> str:
     return t.replace("&", "&amp;").replace("<", "&lt;")
 
 
-def table_pdf(business: str, title: str, period: str, columns: list, rows: list, total=None, kpis=None) -> bytes:
+def report_workbook(business: str, title: str, period: str, columns: list, rows: list, generated_by: str = "", total=None) -> bytes:
+    """Shared branded, print-ready Excel template for tabular reports."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Border, Side, Alignment
+    from openpyxl.utils import get_column_letter
+    wb = Workbook()
+    ws = wb.active
+    ws.title = re.sub(r"[^A-Za-z0-9 ]", "", title)[:31] or "Report"
+    ws.sheet_view.showGridLines = False
+    count = max(1, len(columns))
+    for row, value, style in [
+        (1, business, Font(name="Aptos Display", size=19, bold=True, color="FFFFFF")),
+        (2, title, Font(name="Aptos", size=14, bold=True, color="0E6E6A")),
+        (3, f"Period: {period or 'All available data'}", Font(name="Aptos", size=10, color="344054")),
+        (4, f"Generated: {generated_at():%d %b %Y, %I:%M:%S %p} IST  |  Prepared by: {generated_by or 'Authorized user'}", Font(name="Aptos", size=9, italic=True, color="667085"))
+    ]:
+        ws.merge_cells(start_row=row, start_column=1, end_row=row, end_column=count)
+        cell = ws.cell(row, 1, value); cell.font = style
+        if row == 1:
+            cell.fill = PatternFill("solid", fgColor="123047"); ws.row_dimensions[1].height = 34
+    header = 6
+    for idx, value in enumerate(columns, 1):
+        c = ws.cell(header, idx, str(value)); c.font = Font(bold=True, color="FFFFFF")
+        c.fill = PatternFill("solid", fgColor="0E6E6A"); c.alignment = Alignment(wrap_text=True)
+    for values in rows:
+        ws.append([v if isinstance(v, (int, float, Decimal, dt.date, dt.datetime)) or v is None else str(v) for v in values])
+    if total:
+        ws.append(total)
+        for c in ws[ws.max_row]:
+            c.font = Font(bold=True, color="123047"); c.fill = PatternFill("solid", fgColor="E8F2F1")
+    for ri in range(header + 1, ws.max_row + 1):
+        for c in ws[ri]:
+            c.alignment = Alignment(vertical="top", wrap_text=True)
+            c.border = Border(bottom=Side(style="hair", color="E4E7EC"))
+            if isinstance(c.value, (int, float, Decimal)) and not isinstance(c.value, bool):
+                c.number_format = '#,##0.00;[Red](#,##0.00);-'
+            if ri % 2:
+                c.fill = PatternFill("solid", fgColor="F7F9FB")
+    for idx, col in enumerate(columns, 1):
+        vals = [str(col)] + [str(ws.cell(r, idx).value or "") for r in range(header + 1, min(ws.max_row, header + 100) + 1)]
+        ws.column_dimensions[get_column_letter(idx)].width = min(38, max(13, max(map(len, vals), default=12) + 3))
+    ws.freeze_panes = "A7"; ws.auto_filter.ref = f"A{header}:{get_column_letter(count)}{ws.max_row}"
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.page_setup.fitToWidth = 1; ws.page_setup.fitToHeight = 0; ws.page_setup.orientation = "landscape"
+    ws.print_title_rows = "1:6"; ws.oddFooter.right.text = "Page &P of &N"
+    wb.properties.title = title; wb.properties.subject = period; wb.properties.creator = generated_by or business
+    out = io.BytesIO(); wb.save(out); return out.getvalue()
+
+
+def table_pdf(business: str, title: str, period: str, columns: list, rows: list, total=None, kpis=None, generated_by: str = "") -> bytes:
     """Any report table as a branded PDF (landscape when it is wide). Numbers align right; a row whose
     other cells are all empty is drawn as a section heading."""
     from reportlab.lib.enums import TA_RIGHT
@@ -911,7 +962,7 @@ def table_pdf(business: str, title: str, period: str, columns: list, rows: list,
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.platypus import Paragraph
     wide = len(columns) > 6
-    d = _Pdf(business, title, period)
+    d = _Pdf(business, title, period, generated_by=generated_by)
     if kpis:
         d.kpis(kpis)
         d.spacer(6)
