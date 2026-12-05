@@ -2258,7 +2258,7 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                           LEFT JOIN pos_sales ps ON ps.id=p.pos_sale_id AND ps.spa_id=p.spa_id
                           WHERE p.spa_id=%s AND p.received_at::date=%s ORDER BY p.received_at""", (u["spa"], r["date"]))
         name = payroll.file_name(u["spa_name"], "Settlement", str(r["date"])[:10])
-        return Response(payroll.settlement_pdf(r, lines, u["spa_name"]), media_type="application/pdf",
+        return Response(payroll.settlement_pdf(r, lines, u["spa_name"], u.get("username", "")), media_type="application/pdf",
                         headers={"Content-Disposition": f'attachment; filename="{name}.pdf"'})
 
     @app.get("/api/appointments/{aid}/receipt")
@@ -3105,7 +3105,7 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
     def payslip_pdf(tid: int, month: str, u=Depends(admin)):
         p = payslip_for(tid, month, u["spa"])
         name = re.sub(r"[^A-Za-z0-9_-]", "_", p["therapist"])
-        return Response(payroll.payslip_pdf(p, u["spa_name"]), media_type="application/pdf",
+        return Response(payroll.payslip_pdf(p, u["spa_name"], u.get("username", "")), media_type="application/pdf",
                         headers={"Content-Disposition":
                                  f'attachment; filename="{payroll.file_name(u["spa_name"], "Payslip", name, month)}.pdf"'})
 
