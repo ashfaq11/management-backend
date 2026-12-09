@@ -1,0 +1,7 @@
+# Tests and tooling only. Lock: uv pip compile requirements-dev.in -o requirements-dev.txt --python-version 3.13
+-c requirements.txt
+-r requirements.in
+pypdf>=5
+ruff>=0.6
+mypy>=1.11
+pip-audit>=2.7

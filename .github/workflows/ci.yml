@@ -1,0 +1,56 @@
+name: CI
+on:
+  push: { branches: [main] }
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_USER: spa, POSTGRES_PASSWORD: spa, POSTGRES_DB: spa }
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U spa -d spa" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_PG_DSN: postgresql://spa:spa@localhost:5432/spa
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.13", cache: pip, cache-dependency-path: requirements-dev.txt }
+      - run: pip install -r requirements-dev.txt
+      - name: Lint
+        run: ruff check .
+      - name: Type check (informational until the existing findings are cleaned up)
+        run: mypy
+        continue-on-error: true
+      - name: Tests
+        run: python -m unittest discover -s tests -t . -v
+      - name: Generated schema files are current
+        run: |
+          python tools/build_schema.py
+          PG_DSN=$TEST_PG_DSN python tools/schema_doc.py
+          git diff --exit-code sql docs
+
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.13" }
+      - run: pip install pip-audit
+      - name: Known vulnerabilities in the pinned runtime dependencies
+        run: pip-audit -r requirements.txt --strict
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: The production image builds and starts importing the app
+        run: |
+          docker build -t studiodesk-api .
+          docker run --rm --entrypoint python studiodesk-api -c "import app.main"
