@@ -26,8 +26,8 @@ def build(ctx) -> APIRouter:
     def login(b: Login, request: Request):
         keys = throttle.keys_for(b.username, client_ip(request.headers.raw, request.client.host if request.client else None))
         throttle.check(db, keys)
-        u = db.one("""SELECT u.* FROM users u LEFT JOIN spas p ON p.id=u.spa_id
-                      WHERE lower(u.username)=lower(%s) AND u.is_active AND (u.spa_id IS NULL OR p.is_active)""",
+        u = db.one("""SELECT u.* FROM users u LEFT JOIN managements p ON p.id=u.management_id
+                      WHERE lower(u.username)=lower(%s) AND u.is_active AND (u.management_id IS NULL OR p.is_active)""",
                    (b.username,))
         if not u:
             security.verify_dummy(b.password)  # same cost as a wrong password
@@ -41,9 +41,9 @@ def build(ctx) -> APIRouter:
         db.run("UPDATE users SET last_login_at=now(), login_count=login_count+1 WHERE id=%s", (u["id"],))
         db.run("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(%s,%s,now()+make_interval(hours=>%s))",
                (security.fingerprint(tok), u["id"], SESSION_HOURS))
-        spa = db.one("SELECT name FROM spas WHERE id=%s", (u["spa_id"],)) if u["spa_id"] else None
-        return {"token": tok, "username": u["username"], "role": u["role"], "spa_id": u["spa_id"],
-                "spa_name": spa["name"] if spa else None}
+        management = db.one("SELECT name FROM managements WHERE id=%s", (u["management_id"],)) if u["management_id"] else None
+        return {"token": tok, "username": u["username"], "role": u["role"], "management_id": u["management_id"],
+                "management_name": management["name"] if management else None}
 
     @router.get("/api/platform/contact")
     def platform_contact():
@@ -59,20 +59,20 @@ def build(ctx) -> APIRouter:
 
     @router.post("/api/auth/register", status_code=201)
     def register(b: SignupIn, request: Request):
-        """Public sign-up: a new spa on a free trial with its first admin, signed in straight away."""
+        """Public sign-up: a new management on a free trial with its first admin, signed in straight away."""
         throttle.hit(db, "signup:" + client_ip(request.headers.raw, request.client.host if request.client else None), limit=10)
         cfg = platform_contact()
         if not cfg["allow_signup"]:
             raise HTTPException(403, "Sign-up is closed. Please contact us.")
         with db.tx() as t:
             try:
-                sid = t.insert(f"""INSERT INTO spas(name, plan_start, plan_end, is_trial, {",".join(PROFILE)})
+                sid = t.insert(f"""INSERT INTO managements(name, plan_start, plan_end, is_trial, {",".join(PROFILE)})
                                   VALUES(%s, CURRENT_DATE, CURRENT_DATE + %s, true, {",".join(["%s"] * len(PROFILE))})""",
-                               (b.spa_name.strip(), cfg["trial_days"], *profile_values(b)))
+                               (b.management_name.strip(), cfg["trial_days"], *profile_values(b)))
             except pgerr.UniqueViolation:
                 raise HTTPException(409, "A business with this name already exists")
             try:
-                t.insert("INSERT INTO users(username,password_hash,role,spa_id) VALUES(%s,%s,'admin',%s)",
+                t.insert("INSERT INTO users(username,password_hash,role,management_id) VALUES(%s,%s,'admin',%s)",
                          (b.username.strip(), security.hash_password(b.password), sid))
             except pgerr.UniqueViolation:
                 raise HTTPException(409, "Username taken")

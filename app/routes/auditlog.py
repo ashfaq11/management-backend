@@ -16,12 +16,12 @@ def build(ctx) -> APIRouter:
               kind: str = "", ref: str = "",
               q: str = "", date_from: dt.date | None = Query(None, alias="from"), date_to: dt.date | None = Query(None, alias="to"),
               u=Depends(current_user)):
-        """Newest first. Admins see their own spa; a superadmin sees the picked spa, or everything when none is picked."""
+        """Newest first. Admins see their own management; a superadmin sees the picked management, or everything when none is picked."""
         if u["role"] not in ("admin", "superadmin"):
             raise HTTPException(403, "Admins only")
         where, args = [], []
-        if u["role"] != "superadmin" or u["spa"] is not None:
-            where.append("spa_id=%s"); args.append(u["spa"])
+        if u["role"] != "superadmin" or u["management"] is not None:
+            where.append("management_id=%s"); args.append(u["management"])
         if user_id:
             where.append("user_id=%s"); args.append(user_id)
         if kind in AUDIT_KINDS:
@@ -48,7 +48,7 @@ def build(ctx) -> APIRouter:
     AUDIT_KINDS = {
         "bookings": r"^/api/(appointments|onboarding)", "memberships": r"/(plans|plan-packages|topup|plan-topups)(/|$)",
         "payments": r"/(payments|refunds|paid)(/|$)", "staff": r"^/api/(therapists|shifts|shift-assignments|absences|deductions|bonuses)",
-        "users": r"^/api/(users|auth)", "expenses": r"^/api/(expenses|recurring)", "settings": r"^/api/(spa|platform|spas)",
+        "users": r"^/api/(users|auth)", "expenses": r"^/api/(expenses|recurring)", "settings": r"^/api/(management|platform|managements)",
         "customers": r"^/api/customers(/\d+)?$",
     }
 

@@ -342,14 +342,14 @@ class RecurringExpenseIn(BaseModel):
     notes: Optional[str] = Field(default=None, max_length=500)
 
 
-def expenses_in(db, spa: int, lo: dt.date, hi: dt.date) -> list[dict]:
+def expenses_in(db, management: int, lo: dt.date, hi: dt.date) -> list[dict]:
     """Every cost falling in [lo, hi): one-off expenses on their date, and each regular expense once per month on
     its due day while it is active."""
     rows = [{**r, "kind": "one-off"} for r in db.all(
         """SELECT id, on_date, category, note AS name, amount, payment_method FROM expenses
-           WHERE spa_id=%s AND on_date >= %s AND on_date < %s""", (spa, lo, hi))]
-    for r in db.all("SELECT * FROM recurring_expenses WHERE spa_id=%s AND starts_on < %s AND (ends_on IS NULL OR ends_on >= %s)",
-                    (spa, hi, lo)):
+           WHERE management_id=%s AND on_date >= %s AND on_date < %s""", (management, lo, hi))]
+    for r in db.all("SELECT * FROM recurring_expenses WHERE management_id=%s AND starts_on < %s AND (ends_on IS NULL OR ends_on >= %s)",
+                    (management, hi, lo)):
         start = dt.date.fromisoformat(str(r["starts_on"])[:10])
         end = dt.date.fromisoformat(str(r["ends_on"])[:10]) if r["ends_on"] else None
         y, m = lo.year, lo.month
@@ -362,16 +362,16 @@ def expenses_in(db, spa: int, lo: dt.date, hi: dt.date) -> list[dict]:
     return sorted(rows, key=lambda x: (str(x["on_date"]), x["kind"], x["id"]))
 
 
-def assign_package(t, cid: int, spa: int, b: "AssignPlanIn") -> int:
+def assign_package(t, cid: int, management: int, b: "AssignPlanIn") -> int:
     """Create a customer plan from a package: its amount, price and validity, nothing typed by hand."""
-    pk = t.one("SELECT * FROM plan_packages WHERE id=%s AND spa_id=%s AND is_active", (b.package_id, spa))
+    pk = t.one("SELECT * FROM plan_packages WHERE id=%s AND management_id=%s AND is_active", (b.package_id, management))
     if not pk:
         raise HTTPException(404, "Plan package not found")
     expires = dt.date.today() + dt.timedelta(days=pk["validity_days"]) if pk["validity_days"] else None
-    return t.insert("""INSERT INTO customer_plans(customer_id,spa_id,name,plan_type,purchased_amount,balance,expires_on,notes,
+    return t.insert("""INSERT INTO customer_plans(customer_id,management_id,name,plan_type,purchased_amount,balance,expires_on,notes,
                                                   price_paid,paid_at,package_id,payment_method)
                        VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,CASE WHEN %s THEN now() END,%s,%s)""",
-                    (cid, spa, pk["name"], pk["plan_type"], pk["amount"], pk["amount"], expires,
+                    (cid, management, pk["name"], pk["plan_type"], pk["amount"], pk["amount"], expires,
                      (b.notes or "").strip() or None, pk["price"], b.paid, pk["id"], need_method(b.paid, b.payment_method)))
 
 
@@ -394,7 +394,7 @@ class UserUpdate(BaseModel):
     is_active: bool
 
 
-class SpaIn(BaseModel):
+class ManagementIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
 
 
@@ -402,8 +402,8 @@ PROFILE = ("contact_phone", "contact_email", "address", "city", "pincode", "room
            "gstin", "owner_name", "owner_phone", "manager_name", "manager_phone")
 
 
-class SpaProfile(BaseModel):
-    """Audit details for a spa. Phone, address, rooms, therapist count and owner are required."""
+class ManagementProfile(BaseModel):
+    """Audit details for a management. Phone, address, rooms, therapist count and owner are required."""
     contact_phone: str = Field(min_length=10, max_length=20, pattern=r"^[0-9+ -]+$")
     contact_email: Optional[str] = Field(default=None, max_length=120)
     address: str = Field(min_length=5, max_length=500)
@@ -424,7 +424,7 @@ def profile_values(b) -> tuple:
                  else getattr(b, k) for k in PROFILE)
 
 
-class SpaPlan(BaseModel):
+class ManagementPlan(BaseModel):
     plan_start: Optional[dt.date] = None
     plan_end: Optional[dt.date] = None
     is_trial: bool = False
@@ -439,19 +439,19 @@ def strong_password(v: str) -> str:
     return v
 
 
-class SpaCreate(SpaIn, SpaPlan, SpaProfile):
-    """A new spa and its first admin, created together."""
+class ManagementCreate(ManagementIn, ManagementPlan, ManagementProfile):
+    """A new management and its first admin, created together."""
     admin_username: str = Field(min_length=3)
     admin_password: str = Field(min_length=8)
     _pw = field_validator("admin_password")(classmethod(lambda cls, v: strong_password(v)))
 
 
-class SpaUpdate(SpaIn, SpaPlan):
+class ManagementUpdate(ManagementIn, ManagementPlan):
     is_active: bool = True
 
 
-class SignupIn(SpaProfile):
-    spa_name: str = Field(min_length=2, max_length=120)
+class SignupIn(ManagementProfile):
+    management_name: str = Field(min_length=2, max_length=120)
     username: str = Field(min_length=3, max_length=60)
     password: str = Field(min_length=8, max_length=200)
 
@@ -467,10 +467,10 @@ class PlatformIn(BaseModel):
     allow_signup: bool = True
 
 
-class SpaLogoUpdate(BaseModel):
+class ManagementLogoUpdate(BaseModel):
     logo_data_url: Optional[str] = Field(default=None, max_length=1500000)
 
-class SpaReceiptDetailsUpdate(BaseModel):
+class ManagementReceiptDetailsUpdate(BaseModel):
     address: Optional[str] = Field(default=None, max_length=500)
 
 
@@ -489,6 +489,6 @@ class UserIn(BaseModel):
     username: str = Field(min_length=3)
     password: str = Field(min_length=8)
     role: Literal["superadmin", "admin", "staff"] = "staff"
-    spa_id: Optional[int] = None  # superadmin only: which spa an admin/staff login belongs to
+    management_id: Optional[int] = None  # superadmin only: which management an admin/staff login belongs to
     _pw = field_validator("password")(classmethod(lambda cls, v: strong_password(v)))
 

@@ -221,13 +221,13 @@ def receipt_pdf(p: dict, refunds: list, business: str) -> bytes:
     return _branded_receipt_pdf(
         business=business,title="Payment receipt",number=f"SP-{p['id']:06d}",
         issued=received.strftime("%d %b %Y, %I:%M %p"),customer=p.get("customer") or "Customer",
-        phone=p.get("phone") or "",address=p.get("spa_address") or "",gstin=p.get("gstin") or "",
+        phone=p.get("phone") or "",address=p.get("management_address") or "",gstin=p.get("gstin") or "",
         logo_data_url=p.get("logo_data_url") or "",
         details=[("Appointment",appt.strftime("%d %b %Y, %I:%M %p")),
                  ("Service",p.get("service") or "Service"),("Therapist",p.get("therapist") or "—"),
                  ("Duration",_dur(p.get("duration_min"))),("Payment method",METHODS.get(p.get("method"),p.get("method","—"))),
-                 ("Payment reference",p.get("reference") or "—"),("Contact",p.get("spa_contact_phone") or "—"),
-                 ("Email",p.get("spa_contact_email") or "—")],
+                 ("Payment reference",p.get("reference") or "—"),("Contact",p.get("management_contact_phone") or "—"),
+                 ("Email",p.get("management_contact_email") or "—")],
         items=items,totals=totals,note="Computer-generated payment receipt. Please retain it for your records."
     )
 
@@ -250,7 +250,7 @@ def pos_invoice_pdf(sale: dict, items: list[dict], tenders: list[dict], business
         business=business,title="Tax invoice",number=sale.get("invoice_number") or f"INV-{sale['id']:06d}",
         issued=str(sale.get("created_at") or "")[:16].replace("T"," "),
         customer=sale.get("customer") or "Walk-in customer",phone=sale.get("phone") or "",
-        address=sale.get("spa_address") or "",gstin=sale.get("gstin") or "",
+        address=sale.get("management_address") or "",gstin=sale.get("gstin") or "",
         logo_data_url=sale.get("logo_data_url") or "",
         details=[("Contact",sale.get("contact_phone") or "—"),("Email",sale.get("contact_email") or "—")],
         items=rows,totals=totals,
@@ -280,7 +280,7 @@ def plan_receipt_pdf(p: dict, business: str) -> bytes:
         number=p.get("receipt_number") or ("TOP-{:06d}".format(int(p.get("id") or 0)) if topup else "MEM-{:06d}".format(int(p.get("id") or 0))),
         issued=str(p.get("paid_at") or p.get("created_at") or "")[:16].replace("T"," "),
         customer=p.get("customer") or "Customer",phone=p.get("phone") or "",
-        address=p.get("spa_address") or "",gstin=p.get("gstin") or "",
+        address=p.get("management_address") or "",gstin=p.get("gstin") or "",
         logo_data_url=p.get("logo_data_url") or "",
         details=[("Contact",p.get("contact_phone") or "—"),("Email",p.get("contact_email") or "—"),*details],
         totals=[("TOTAL AMOUNT RECEIVED","₹{:,.2f}".format(paid),True)],
@@ -290,7 +290,7 @@ def plan_receipt_pdf(p: dict, business: str) -> bytes:
 
 
 def file_name(business: str, doc: str, *parts: str) -> str:
-    """Standard export name: Spa-Name_Document_Period[_Filter...]_YYYYMMDD-HHMM (no extension)."""
+    """Standard export name: Management-Name_Document_Period[_Filter...]_YYYYMMDD-HHMM (no extension)."""
     import re
 
     def slug(v: str) -> str:
@@ -328,7 +328,7 @@ def fonts():
 
 
 class _Pdf:
-    """The house style for every PDF: a sage header band with the spa name, title, period and generated
+    """The house style for every PDF: a sage header band with the management name, title, period and generated
     time; KPI tiles; striped tables; and a footer with page numbers."""
     ACC, GOLD, INK, MUT, LINE, SOFT = "#0e6e6a", "#b7791f", "#0f1c2e", "#5b6b7f", "#e3e8ee", "#f4f6f8"
 
@@ -358,7 +358,7 @@ class _Pdf:
         w, h = doc.pagesize
         c = self.c
         canvas.saveState()
-        # clean white header: accent stripe, spa name, document title; period and time on the right
+        # clean white header: accent stripe, management name, document title; period and time on the right
         canvas.setFillColor(c.HexColor(self.ACC))
         canvas.rect(0, h - 6, w, 6, stroke=0, fill=1)
         canvas.setFillColor(c.HexColor(self.INK))
@@ -422,7 +422,7 @@ class _Pdf:
             if i % 2 == 0:
                 style.append(("BACKGROUND", (0, i), (-1, i), c.HexColor("#fafbfc")))
         for i in bold_rows:
-            style += [("SPAN", (0, i), (-1, i)), ("BACKGROUND", (0, i), (-1, i), c.HexColor("#eef6f5")),
+            style += [("MANAGEMENTN", (0, i), (-1, i)), ("BACKGROUND", (0, i), (-1, i), c.HexColor("#eef6f5")),
                       ("TOPPADDING", (0, i), (-1, i), 8)]
         if total:
             style += [("FONTNAME", (0, -1), (-1, -1), "Inter-Bold"), ("BACKGROUND", (0, -1), (-1, -1), c.HexColor(self.SOFT)),
@@ -622,7 +622,7 @@ def _dur(m) -> str:
 
 
 def receipt_pdf(p: dict, refunds: list, business: str) -> bytes:
-    """Minimal editorial-style spa receipt inspired by a clean digital invoice layout."""
+    """Minimal editorial-style management receipt inspired by a clean digital invoice layout."""
     import base64
     import re
     from xml.sax.saxutils import escape as e
@@ -671,7 +671,7 @@ def receipt_pdf(p: dict, refunds: list, business: str) -> bytes:
     def money(value):
         return f"{value:,.2f}"
 
-    # Keep the logo on the left and spa identity immediately to its right.
+    # Keep the logo on the left and management identity immediately to its right.
     logo_cell = []
     data_url = p.get("logo_data_url")
     if data_url:
@@ -688,20 +688,20 @@ def receipt_pdf(p: dict, refunds: list, business: str) -> bytes:
                 logo_cell.append(Image(BytesIO(raw), width=iw * scale, height=ih * scale))
             except Exception:
                 pass
-    spa_details = []
-    spa_details.append(Paragraph(e(business), style("brand", fontName="Inter-Bold", fontSize=9, leading=11)))
-    if p.get("spa_address"):
-        spa_details.append(Paragraph(e(p["spa_address"]).replace("\\n", "<br/>"), small))
+    management_details = []
+    management_details.append(Paragraph(e(business), style("brand", fontName="Inter-Bold", fontSize=9, leading=11)))
+    if p.get("management_address"):
+        management_details.append(Paragraph(e(p["management_address"]).replace("\\n", "<br/>"), small))
     if not logo_cell:
-        # No uploaded logo: keep the spa identity readable without an empty logo column.
+        # No uploaded logo: keep the management identity readable without an empty logo column.
         logo_cell = [Paragraph("", small)]
-    spa_details[0] = Paragraph(e(business), style("brand", fontName="Inter-Bold", fontSize=13, leading=16))
+    management_details[0] = Paragraph(e(business), style("brand", fontName="Inter-Bold", fontSize=13, leading=16))
 
     right_block = [Paragraph("RECEIPT", title), Paragraph(f"{number}<br/>{received:%d %b %Y}", tiny_right)]
     if logo_cell and not isinstance(logo_cell[0], Paragraph):
-        head = Table([[logo_cell, spa_details, right_block]], colWidths=[W * .22, W * .38, W * .40])
+        head = Table([[logo_cell, management_details, right_block]], colWidths=[W * .22, W * .38, W * .40])
     else:
-        head = Table([[spa_details, right_block]], colWidths=[W * .6, W * .4])
+        head = Table([[management_details, right_block]], colWidths=[W * .6, W * .4])
     head.setStyle(TableStyle([("VALIGN", (0,0), (-1,-1), "TOP"), ("LEFTPADDING",(0,0),(-1,-1),0),
                               ("RIGHTPADDING",(0,0),(-1,-1),0), ("BOTTOMPADDING",(0,0),(-1,-1),5)]))
     story = [head, Spacer(1, 15)]
@@ -833,7 +833,7 @@ def report_xlsx(r: dict, business: str) -> bytes:
 
     ws = wb.active
     period = period_label(r.get("month"), r.get("from"), r.get("to"))
-    rows = [["Spa", business], ["Report", "Revenue report"], ["Period", period],
+    rows = [["Management", business], ["Report", "Revenue report"], ["Period", period],
             ["Generated", generated_at().strftime("%d %b %Y, %I:%M %p IST")]]
     for key, label in (("therapist", "Therapist"), ("customer", "Customer"), ("service", "Service")):
         if r.get(key):

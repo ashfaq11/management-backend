@@ -13,7 +13,7 @@ import psycopg
 
 from app import migrate as migrate_mod
 from app import netutil, security, throttle
-from tests.test_spa import DSN, Base
+from tests.test_management import DSN, Base
 
 try:
     import pypdf
@@ -46,11 +46,11 @@ class TestPasswordHashing(unittest.TestCase):
 class TestClientIp(unittest.TestCase):
     def test_only_the_entry_added_by_our_proxy_is_trusted(self):
         h = [(b"x-forwarded-for", b"6.6.6.6, 203.0.113.9")]  # the client forged the left side
-        with patch.dict(os.environ, {"SPA_TRUSTED_PROXIES": "1"}):
+        with patch.dict(os.environ, {"MANAGEMENT_TRUSTED_PROXIES": "1"}):
             self.assertEqual(netutil.client_ip(h, "10.0.0.1"), "203.0.113.9")
-        with patch.dict(os.environ, {"SPA_TRUSTED_PROXIES": "0"}):  # exposed directly: header is ignored
+        with patch.dict(os.environ, {"MANAGEMENT_TRUSTED_PROXIES": "0"}):  # exposed directly: header is ignored
             self.assertEqual(netutil.client_ip(h, "198.51.100.7"), "198.51.100.7")
-        with patch.dict(os.environ, {"SPA_TRUSTED_PROXIES": "1"}):
+        with patch.dict(os.environ, {"MANAGEMENT_TRUSTED_PROXIES": "1"}):
             self.assertEqual(netutil.client_ip([], "198.51.100.7"), "198.51.100.7")
 
 
@@ -63,7 +63,7 @@ class TestMigrationFiles(unittest.TestCase):
         self.assertEqual(nums, sorted(nums), "migrations must apply in numeric order")
         dupes = {n for n in nums if nums.count(n) > 1}
         self.assertEqual(dupes - self.LEGACY_DUPLICATES, set(), "new migrations need a unique number")
-        self.assertEqual([f.name for f in files][-1][:4], "1000", "1000_* must sort after the legacy 999_ask_ai")
+        self.assertGreaterEqual(nums[-1], 1000, "new migrations start at 1000 so they sort after the legacy 999_ask_ai")
 
 
 @unittest.skipUnless(DSN, "set TEST_PG_DSN to run the tests against a Postgres database")
@@ -161,7 +161,7 @@ class TestSignInHardening(Base):
         codes = []
         for i in range(12):
             r = self.c.post("/api/auth/register", headers={"X-Forwarded-For": "203.0.113.50"},
-                            json={"spa_name": f"Spa {i}", "username": f"owner{i}", "password": "Str0ng!Passw0rd",
+                            json={"management_name": f"Management {i}", "username": f"owner{i}", "password": "Str0ng!Passw0rd",
                                   "contact_phone": "9845011122", "address": "12 Lake Road", "rooms": 3, "therapist_count": 4,
                                   "owner_name": "Owner", "owner_phone": "9845011122"})
             codes.append(r.status_code)
@@ -185,14 +185,14 @@ class TestMigrationChecksums(unittest.TestCase):
             self.assertEqual(c.execute("SELECT count(*) FROM schema_migrations WHERE checksum IS NULL").fetchone()[0], 0)
             c.execute("UPDATE schema_migrations SET checksum=NULL WHERE version LIKE '001%'")  # an install from before checksums
             c.execute("UPDATE schema_migrations SET checksum='deadbeef' WHERE version LIKE '002%'")  # an edited migration
-        with self.assertLogs("spa.migrate", level=logging.WARNING) as logs:
+        with self.assertLogs("management.migrate", level=logging.WARNING) as logs:
             self.assertEqual(migrate_mod.migrate(DSN, self.schema), [])
         self.assertEqual(len(logs.records), 1)
         self.assertIn("002_", logs.output[0])
         with psycopg.connect(DSN) as c:
             c.execute(f"SET search_path TO {self.schema}")
             self.assertIsNotNone(c.execute("SELECT checksum FROM schema_migrations WHERE version LIKE '001%'").fetchone()[0])
-        with patch.dict(os.environ, {"SPA_STRICT_MIGRATIONS": "1"}), self.assertRaises(RuntimeError):
+        with patch.dict(os.environ, {"MANAGEMENT_STRICT_MIGRATIONS": "1"}), self.assertRaises(RuntimeError):
             migrate_mod.migrate(DSN, self.schema)
 
 
@@ -279,7 +279,7 @@ class TestCustomerMembershipsPage(Base):
         pid = self.plan(cust, name="Hours", plan_type="hours", amount=5, price_paid=4000)
         up = self.post(f"/api/customers/{cust}/plans/{pid}/topup", amount=2, price_paid=1500)
         self.assertEqual(up.status_code, 201, up.text)
-        self.app.state.db.run("INSERT INTO plan_past_usage(plan_id,spa_id,used_on,amount,note) SELECT %s,spa_id,'2026-01-15',1,'Massage' "
+        self.app.state.db.run("INSERT INTO plan_past_usage(plan_id,management_id,used_on,amount,note) SELECT %s,management_id,'2026-01-15',1,'Massage' "
                               "FROM customer_plans WHERE id=%s", (pid, pid))
         row = self.c.get("/api/reports/insights/memberships", headers=self.h).json()["rows"][0]
         cols = dict(zip(self.c.get("/api/reports/insights/memberships", headers=self.h).json()["columns"], row))

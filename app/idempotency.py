@@ -20,15 +20,15 @@ def begin(tx, user, endpoint: str, key: str | None, payload):
     tx.run("DELETE FROM api_idempotency_keys WHERE expires_at < now()")
     digest = request_hash(payload)
     inserted = tx.one(
-        """INSERT INTO api_idempotency_keys(spa_id,user_id,endpoint,idempotency_key,request_hash)
-           VALUES(%s,%s,%s,%s,%s) ON CONFLICT (spa_id,user_id,endpoint,idempotency_key) DO NOTHING RETURNING id""",
-        (user["spa"], user["id"], endpoint, key, digest))
+        """INSERT INTO api_idempotency_keys(management_id,user_id,endpoint,idempotency_key,request_hash)
+           VALUES(%s,%s,%s,%s,%s) ON CONFLICT (management_id,user_id,endpoint,idempotency_key) DO NOTHING RETURNING id""",
+        (user["management"], user["id"], endpoint, key, digest))
     if inserted:
         return None, inserted["id"]
     existing = tx.one(
         """SELECT id,request_hash,response FROM api_idempotency_keys
-           WHERE spa_id=%s AND user_id=%s AND endpoint=%s AND idempotency_key=%s FOR UPDATE""",
-        (user["spa"], user["id"], endpoint, key))
+           WHERE management_id=%s AND user_id=%s AND endpoint=%s AND idempotency_key=%s FOR UPDATE""",
+        (user["management"], user["id"], endpoint, key))
     if not existing:
         raise HTTPException(409, "Idempotency key expired; retry with a new key")
     if existing["request_hash"].strip() != digest:

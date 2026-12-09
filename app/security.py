@@ -55,9 +55,9 @@ def verify_dummy(pw: str) -> None:
 
 
 def idle_minutes() -> int:
-    """A session unused for this long is signed out (SPA_SESSION_IDLE_MINUTES, default 120)."""
+    """A session unused for this long is signed out (MANAGEMENT_SESSION_IDLE_MINUTES, default 120)."""
     try:
-        return max(5, int(os.environ.get("SPA_SESSION_IDLE_MINUTES", "120")))
+        return max(5, int(os.environ.get("MANAGEMENT_SESSION_IDLE_MINUTES", "120")))
     except ValueError:
         return 120
 

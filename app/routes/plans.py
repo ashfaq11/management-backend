@@ -27,13 +27,13 @@ def build(ctx) -> APIRouter:
     def add_customer_plan(cid: int, b: CustomerPlanIn, u=Depends(admin)):
         raise HTTPException(403, "Custom plans are switched off. Assign a membership plan from the list.")
         with db.tx() as t:
-            if not t.one("SELECT 1 FROM customers WHERE id=%s AND spa_id=%s FOR UPDATE", (cid, u["spa"])):
+            if not t.one("SELECT 1 FROM customers WHERE id=%s AND management_id=%s FOR UPDATE", (cid, u["management"])):
                 raise HTTPException(404, "Customer not found")
             pid = t.insert(
-                """INSERT INTO customer_plans(customer_id,spa_id,name,plan_type,purchased_amount,balance,expires_on,notes,
+                """INSERT INTO customer_plans(customer_id,management_id,name,plan_type,purchased_amount,balance,expires_on,notes,
                                                price_paid,paid_at,payment_method)
                    VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,CASE WHEN %s THEN now() END,%s)""",
-                (cid, u["spa"], b.name.strip(), b.plan_type, b.amount, b.amount, b.expires_on, b.notes,
+                (cid, u["management"], b.name.strip(), b.plan_type, b.amount, b.amount, b.expires_on, b.notes,
                  paid_for(b.plan_type, b.amount, b.price_paid), b.paid, need_method(b.paid, b.payment_method)))
         return {"id": pid, "balance": b.amount, "plan_type": b.plan_type}
 
@@ -42,7 +42,7 @@ def build(ctx) -> APIRouter:
         """Removes a membership: unused ones are deleted, used ones are emptied and ended so history stays.
         Recorded in the audit log like every change."""
         with db.tx() as t:
-            p = t.one("SELECT id FROM customer_plans WHERE id=%s AND customer_id=%s AND spa_id=%s FOR UPDATE", (pid, cid, u["spa"]))
+            p = t.one("SELECT id FROM customer_plans WHERE id=%s AND customer_id=%s AND management_id=%s FOR UPDATE", (pid, cid, u["management"]))
             if not p:
                 raise HTTPException(404, "Membership not found")
             if t.one("SELECT 1 FROM plan_redemptions WHERE plan_id=%s LIMIT 1", (pid,)):
@@ -61,31 +61,31 @@ def build(ctx) -> APIRouter:
         if not db.run("""UPDATE customer_plans SET name=%s, expires_on=%s, notes=%s, balance=COALESCE(%s, balance),
                                 purchased_amount=GREATEST(purchased_amount, COALESCE(%s, 0)),
                                 created_at=COALESCE(%s::date::timestamptz, created_at)
-                         WHERE id=%s AND customer_id=%s AND spa_id=%s""",
+                         WHERE id=%s AND customer_id=%s AND management_id=%s""",
                       (b.name.strip(), b.expires_on, (b.notes or "").strip() or None, b.balance, b.balance,
-                       b.purchased_on, pid, cid, u["spa"])):
+                       b.purchased_on, pid, cid, u["management"])):
             raise HTTPException(404, "Plan not found")
         return {"id": pid}
 
     @router.post("/api/customers/{cid}/plans/assign", status_code=201)
     def assign_customer_plan(cid: int, b: AssignPlanIn, u=Depends(member)):
-        """Staff and admins: give a customer a plan from the spa's packages."""
+        """Staff and admins: give a customer a plan from the management's packages."""
         with db.tx() as t:
-            if not t.one("SELECT 1 FROM customers WHERE id=%s AND spa_id=%s FOR UPDATE", (cid, u["spa"])):
+            if not t.one("SELECT 1 FROM customers WHERE id=%s AND management_id=%s FOR UPDATE", (cid, u["management"])):
                 raise HTTPException(404, "Customer not found")
-            pid = assign_package(t, cid, u["spa"], b)
+            pid = assign_package(t, cid, u["management"], b)
         return {"id": pid}
 
     @router.get("/api/plan-packages")
     def plan_packages(u=Depends(member)):
-        return db.all("SELECT * FROM plan_packages WHERE spa_id=%s ORDER BY NOT is_active, plan_type, price", (u["spa"],))
+        return db.all("SELECT * FROM plan_packages WHERE management_id=%s ORDER BY NOT is_active, plan_type, price", (u["management"],))
 
     @router.post("/api/plan-packages", status_code=201)
     def add_plan_package(b: PlanPackageIn, u=Depends(admin)):
         try:
-            return {"id": db.insert("""INSERT INTO plan_packages(spa_id,name,plan_type,amount,price,validity_days,is_active)
+            return {"id": db.insert("""INSERT INTO plan_packages(management_id,name,plan_type,amount,price,validity_days,is_active)
                                        VALUES(%s,%s,%s,%s,%s,%s,%s)""",
-                                    (u["spa"], b.name.strip(), b.plan_type, b.amount, b.price, b.validity_days, b.is_active))}
+                                    (u["management"], b.name.strip(), b.plan_type, b.amount, b.price, b.validity_days, b.is_active))}
         except pgerr.UniqueViolation:
             raise HTTPException(409, "A package with this name already exists")
 
@@ -94,8 +94,8 @@ def build(ctx) -> APIRouter:
         """Changes apply to future assignments only; plans already sold keep their terms."""
         try:
             n = db.run("""UPDATE plan_packages SET name=%s,plan_type=%s,amount=%s,price=%s,validity_days=%s,is_active=%s
-                          WHERE id=%s AND spa_id=%s""",
-                       (b.name.strip(), b.plan_type, b.amount, b.price, b.validity_days, b.is_active, kid, u["spa"]))
+                          WHERE id=%s AND management_id=%s""",
+                       (b.name.strip(), b.plan_type, b.amount, b.price, b.validity_days, b.is_active, kid, u["management"]))
         except pgerr.UniqueViolation:
             raise HTTPException(409, "A package with this name already exists")
         if not n:
@@ -107,15 +107,15 @@ def build(ctx) -> APIRouter:
         """Mark a plan's cost received (revenue counts it today) or back to pending."""
         if not db.run("""UPDATE customer_plans SET paid_at = CASE WHEN %s THEN COALESCE(paid_at, now()) END,
                                                   payment_method = %s
-                         WHERE id=%s AND customer_id=%s AND spa_id=%s""",
-                      (b.paid, need_method(b.paid, b.payment_method), pid, cid, u["spa"])):
+                         WHERE id=%s AND customer_id=%s AND management_id=%s""",
+                      (b.paid, need_method(b.paid, b.payment_method), pid, cid, u["management"])):
             raise HTTPException(404, "Plan not found")
         return {"id": pid, "paid": b.paid}
 
     @router.put("/api/plan-topups/{tid}/paid")
     def set_topup_paid(tid: int, b: PaidIn, u=Depends(member)):
         if not db.run("""UPDATE plan_topups SET paid_at = CASE WHEN %s THEN COALESCE(paid_at, now()) END, payment_method=%s
-                         WHERE id=%s AND spa_id=%s""", (b.paid, need_method(b.paid, b.payment_method), tid, u["spa"])):
+                         WHERE id=%s AND management_id=%s""", (b.paid, need_method(b.paid, b.payment_method), tid, u["management"])):
             raise HTTPException(404, "Top-up not found")
         return {"id": tid, "paid": b.paid}
 
@@ -123,15 +123,15 @@ def build(ctx) -> APIRouter:
     def top_up_plan(cid: int, pid: int, b: PlanTopUp, u=Depends(admin)):
         """Add hours or rupees to a plan: both the purchased amount and the balance grow."""
         with db.tx() as t:
-            p = t.one("SELECT * FROM customer_plans WHERE id=%s AND customer_id=%s AND spa_id=%s FOR UPDATE",
-                      (pid, cid, u["spa"]))
+            p = t.one("SELECT * FROM customer_plans WHERE id=%s AND customer_id=%s AND management_id=%s FOR UPDATE",
+                      (pid, cid, u["management"]))
             if not p:
                 raise HTTPException(404, "Plan not found")
             t.run("UPDATE customer_plans SET purchased_amount=purchased_amount+%s, balance=balance+%s WHERE id=%s",
                   (b.amount, b.amount, pid))
-            topup_id = t.insert("""INSERT INTO plan_topups(plan_id,spa_id,amount,note,created_by,price_paid,paid_at,payment_method)
+            topup_id = t.insert("""INSERT INTO plan_topups(plan_id,management_id,amount,note,created_by,price_paid,paid_at,payment_method)
                                   VALUES(%s,%s,%s,%s,%s,%s,CASE WHEN %s THEN now() END,%s)""",
-                               (pid, u["spa"], b.amount, (b.note or "").strip() or None, u["id"],
+                               (pid, u["management"], b.amount, (b.note or "").strip() or None, u["id"],
                                 paid_for(p["plan_type"], b.amount, b.price_paid), b.paid, need_method(b.paid, b.payment_method)))
         return {"id": pid, "topup_id": topup_id, "balance": round(float(p["balance"]) + b.amount, 2),
                 "purchased_amount": round(float(p["purchased_amount"]) + b.amount, 2)}

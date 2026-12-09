@@ -13,7 +13,7 @@ from .security import idle_minutes
 
 _IDENT = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
 _TZ = re.compile(r"^[A-Za-z0-9_/+\-]{1,64}$")
-_REQUEST_CONNECTION: ContextVar[object | None] = ContextVar("spa_request_connection", default=None)
+_REQUEST_CONNECTION: ContextVar[object | None] = ContextVar("management_request_connection", default=None)
 
 
 # The JSON API speaks floats and ISO strings; make the driver return those instead of Decimal/datetime.
@@ -27,7 +27,7 @@ class _Text(Loader):
         return bytes(data).decode()
 
 
-class _Local(Loader):  # timestamp (spa wall clock): "YYYY-MM-DDTHH:MM"
+class _Local(Loader):  # timestamp (management wall clock): "YYYY-MM-DDTHH:MM"
     def load(self, data):
         return bytes(data).decode().replace(" ", "T")[:16]
 
@@ -61,9 +61,9 @@ class Tx:
 
 
 class Database(Tx):
-    """Connection pool + migrations. Every table lives in one schema (default "spa")."""
+    """Connection pool + migrations. Every table lives in one schema (default "management")."""
 
-    def __init__(self, dsn: str, schema: str = "spa", tz: str = "Asia/Kolkata", pool_max: int = 10):
+    def __init__(self, dsn: str, schema: str = "management", tz: str = "Asia/Kolkata", pool_max: int = 10):
         if not _IDENT.match(schema):
             raise ValueError("schema must be lowercase letters, digits and underscores")
         if not _TZ.match(tz):
@@ -148,5 +148,5 @@ class Database(Tx):
 def default_dsn() -> str:
     dsn = os.environ.get("PG_DSN")
     if not dsn:
-        raise RuntimeError("PG_DSN is not set, e.g. postgresql://spa:secret@localhost:5432/spa")
+        raise RuntimeError("PG_DSN is not set, e.g. postgresql://management:secret@localhost:5432/management")
     return dsn

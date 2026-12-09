@@ -8,7 +8,7 @@ import re
 
 from .netutil import client_ip
 
-log = logging.getLogger("spa.audit")
+log = logging.getLogger("management.audit")
 SECRET = re.compile(r"pass|token|secret", re.I)
 SKIP = {"/api/auth/logout"}
 # These financial ledger mutations are audited by PostgreSQL triggers in the same transaction.
@@ -19,7 +19,7 @@ TRANSACTIONAL_AUDIT = re.compile(
 
 ENTITY = {
     "appointments": "appointment", "customers": "customer", "therapists": "therapist", "services": "service",
-    "users": "user", "spas": "spa", "payments": "payment", "refunds": "refund", "expenses": "expense",
+    "users": "user", "managements": "management", "payments": "payment", "refunds": "refund", "expenses": "expense",
     "recurring": "regular expense", "bonuses": "extra incentive", "plans": "plan", "plan-packages": "plan package",
     "plan-topups": "top-up", "topup": "top-up", "shifts": "shift", "shift-assignments": "shift assignment",
     "onboarding": "customer (onboarding)", "status": "status", "paid": "payment status", "assign": "plan",
@@ -30,9 +30,9 @@ ENTITY = {
 # path resource -> table, to snapshot the row before an edit so the log can show "old -> new"
 TABLES = {"appointments": "appointments", "customers": "customers", "therapists": "therapists", "services": "services",
           "users": "users", "plans": "customer_plans", "plan-packages": "plan_packages", "shifts": "shifts",
-          "expenses": "expenses", "recurring": "recurring_expenses", "payments": "payments", "spas": "spas",
+          "expenses": "expenses", "recurring": "recurring_expenses", "payments": "payments", "managements": "managements",
           "deductions": "therapist_deductions", "absences": "therapist_absences"}
-BEFORE_SKIP = {"id", "spa_id", "created_at", "updated_at", "password_hash", "logo"}
+BEFORE_SKIP = {"id", "management_id", "created_at", "updated_at", "password_hash", "logo"}
 
 
 def target_of(path: str):
@@ -149,7 +149,7 @@ class AuditMiddleware:
                     user = user or {"username": details.get("username")}
                 client = scope.get("client") or ("", 0)
                 row = (
-                    user.get("spa") if user else None,
+                    user.get("management") if user else None,
                     user.get("id") if user else None,
                     user.get("username") if user else None,
                     user.get("role") if user else None,
@@ -159,7 +159,7 @@ class AuditMiddleware:
                     _ip(scope, client),
                 )
                 self.db.run(
-                    """INSERT INTO audit_log(spa_id,user_id,username,role,action,method,path,status,details,ip)
+                    """INSERT INTO audit_log(management_id,user_id,username,role,action,method,path,status,details,ip)
                        VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""", row
                 )
         except _RollbackRequest:

@@ -6,8 +6,8 @@ COPY requirements.txt .
 RUN pip install -r requirements.txt
 COPY app ./app
 COPY migrations ./migrations
-RUN useradd -r -u 10001 spa
-USER spa
+RUN useradd -r -u 10001 management
+USER management
 ENV HOST=0.0.0.0 PORT=8080
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=3s CMD python -c "import urllib.request as u;u.urlopen('http://127.0.0.1:8080/api/health',timeout=2)"

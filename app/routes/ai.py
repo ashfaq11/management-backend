@@ -15,7 +15,7 @@ def build(ctx) -> APIRouter:
 
     @router.get("/api/ai/status")
     def ai_status(u=Depends(member)):
-        configured = db.one("SELECT 1 FROM spa_ai_settings WHERE spa_id=%s", (u["spa"],))
+        configured = db.one("SELECT 1 FROM management_ai_settings WHERE management_id=%s", (u["management"],))
         return {"enabled": bool(configured)}
 
     @router.put("/api/ai/settings")
@@ -23,19 +23,19 @@ def build(ctx) -> APIRouter:
         key = (b.gemini_api_key or "").strip() or None
         if key:
             db.run(
-                """INSERT INTO spa_ai_settings(spa_id,gemini_api_key,updated_by,updated_at)
+                """INSERT INTO management_ai_settings(management_id,gemini_api_key,updated_by,updated_at)
                    VALUES(%s,%s,%s,now())
-                   ON CONFLICT(spa_id) DO UPDATE SET gemini_api_key=EXCLUDED.gemini_api_key,
+                   ON CONFLICT(management_id) DO UPDATE SET gemini_api_key=EXCLUDED.gemini_api_key,
                      updated_by=EXCLUDED.updated_by,updated_at=now()""",
-                (u["spa"], key, u["id"]),
+                (u["management"], key, u["id"]),
             )
         else:
-            db.run("DELETE FROM spa_ai_settings WHERE spa_id=%s", (u["spa"],))
+            db.run("DELETE FROM management_ai_settings WHERE management_id=%s", (u["management"],))
         return {"enabled": key is not None}
 
     @router.post("/api/ai/ask")
     def ask_ai(b: ai_service.AskIn, u=Depends(member)):
-        setting = db.one("SELECT gemini_api_key FROM spa_ai_settings WHERE spa_id=%s", (u["spa"],))
+        setting = db.one("SELECT gemini_api_key FROM management_ai_settings WHERE management_id=%s", (u["management"],))
         if not setting:
             raise HTTPException(404, "Ask AI is not configured. An admin can add the Gemini API key in Account settings.")
         # Per-user sliding window: 20 questions in ten minutes.
@@ -47,7 +47,7 @@ def build(ctx) -> APIRouter:
         recent.append(now)
         attempts[u["id"]] = recent
         app.state.ai_attempts = attempts
-        context = ai_service.business_context(db, u["spa"])
+        context = ai_service.business_context(db, u["management"])
         answer = ai_service.answer_question(
             key=setting["gemini_api_key"], question=b.question,
             history=b.history, context=context,

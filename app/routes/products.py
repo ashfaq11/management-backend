@@ -19,8 +19,8 @@ def build(ctx) -> APIRouter:
         show_all = include_inactive and u["role"] in ("admin", "superadmin")
         return db.all("""SELECT id, name, sku, category, price, cost_price, stock_qty, low_stock_qty, is_active,
                                 stock_qty <= low_stock_qty AS low_stock
-                         FROM products WHERE spa_id=%s AND (%s OR is_active)
-                         ORDER BY NOT is_active, lower(name), id""", (u["spa"], show_all))
+                         FROM products WHERE management_id=%s AND (%s OR is_active)
+                         ORDER BY NOT is_active, lower(name), id""", (u["management"], show_all))
 
     @router.post("/api/products", status_code=201)
     def add_product(b: ProductIn, u=Depends(admin)):
@@ -30,13 +30,13 @@ def build(ctx) -> APIRouter:
             raise HTTPException(422, "Product name is required")
         try:
             with db.tx() as t:
-                pid = t.insert("""INSERT INTO products(spa_id,name,sku,category,price,cost_price,stock_qty,low_stock_qty,is_active)
+                pid = t.insert("""INSERT INTO products(management_id,name,sku,category,price,cost_price,stock_qty,low_stock_qty,is_active)
                                   VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-                               (u["spa"], name, sku, (b.category or "").strip() or None, b.price, b.cost_price,
+                               (u["management"], name, sku, (b.category or "").strip() or None, b.price, b.cost_price,
                                 b.stock_qty, b.low_stock_qty, b.is_active))
                 if b.stock_qty > 0:
-                    t.insert("""INSERT INTO product_stock_movements(spa_id,product_id,movement_type,quantity_delta,note,created_by)
-                                VALUES(%s,%s,'opening',%s,'Opening stock',%s)""", (u["spa"], pid, b.stock_qty, u["id"]))
+                    t.insert("""INSERT INTO product_stock_movements(management_id,product_id,movement_type,quantity_delta,note,created_by)
+                                VALUES(%s,%s,'opening',%s,'Opening stock',%s)""", (u["management"], pid, b.stock_qty, u["id"]))
         except pgerr.UniqueViolation:
             raise HTTPException(409, "A product with this SKU already exists")
         return {"id": pid}
@@ -49,19 +49,19 @@ def build(ctx) -> APIRouter:
             raise HTTPException(422, "Product name is required")
         try:
             with db.tx() as t:
-                p = t.one("SELECT * FROM products WHERE id=%s AND spa_id=%s FOR UPDATE", (pid, u["spa"]))
+                p = t.one("SELECT * FROM products WHERE id=%s AND management_id=%s FOR UPDATE", (pid, u["management"]))
                 if not p:
                     raise HTTPException(404, "Product not found")
                 delta = b.stock_qty - Decimal(str(p["stock_qty"]))
                 t.run("""UPDATE products SET name=%s,sku=%s,category=%s,price=%s,cost_price=%s,stock_qty=%s,
                                   low_stock_qty=%s,is_active=%s,updated_at=now()
-                         WHERE id=%s AND spa_id=%s""",
+                         WHERE id=%s AND management_id=%s""",
                       (name, sku, (b.category or "").strip() or None, b.price, b.cost_price, b.stock_qty,
-                       b.low_stock_qty, b.is_active, pid, u["spa"]))
+                       b.low_stock_qty, b.is_active, pid, u["management"]))
                 if delta:
-                    t.insert("""INSERT INTO product_stock_movements(spa_id,product_id,movement_type,quantity_delta,note,created_by)
+                    t.insert("""INSERT INTO product_stock_movements(management_id,product_id,movement_type,quantity_delta,note,created_by)
                                 VALUES(%s,%s,'adjustment',%s,'Stock changed while editing product',%s)""",
-                             (u["spa"], pid, delta, u["id"]))
+                             (u["management"], pid, delta, u["id"]))
         except pgerr.UniqueViolation:
             raise HTTPException(409, "A product with this SKU already exists")
         return {"id": pid}
@@ -71,17 +71,17 @@ def build(ctx) -> APIRouter:
         if not b.quantity_delta:
             raise HTTPException(422, "Enter a non-zero stock adjustment")
         with db.tx() as t:
-            p = t.one("SELECT stock_qty FROM products WHERE id=%s AND spa_id=%s FOR UPDATE", (pid, u["spa"]))
+            p = t.one("SELECT stock_qty FROM products WHERE id=%s AND management_id=%s FOR UPDATE", (pid, u["management"]))
             if not p:
                 raise HTTPException(404, "Product not found")
             next_qty = Decimal(str(p["stock_qty"])) + b.quantity_delta
             if next_qty < 0:
                 raise HTTPException(409, "Stock cannot become negative")
-            t.run("UPDATE products SET stock_qty=%s,updated_at=now() WHERE id=%s AND spa_id=%s",
-                  (next_qty, pid, u["spa"]))
-            t.insert("""INSERT INTO product_stock_movements(spa_id,product_id,movement_type,quantity_delta,note,created_by)
+            t.run("UPDATE products SET stock_qty=%s,updated_at=now() WHERE id=%s AND management_id=%s",
+                  (next_qty, pid, u["management"]))
+            t.insert("""INSERT INTO product_stock_movements(management_id,product_id,movement_type,quantity_delta,note,created_by)
                         VALUES(%s,%s,'adjustment',%s,%s,%s)""",
-                     (u["spa"], pid, b.quantity_delta, b.reason.strip(), u["id"]))
+                     (u["management"], pid, b.quantity_delta, b.reason.strip(), u["id"]))
         return {"id": pid, "stock_qty": next_qty}
 
     @router.get("/api/products/{pid}/stock-movements")
@@ -92,7 +92,7 @@ def build(ctx) -> APIRouter:
         """Auditable product ledger. Running balances include earlier movements even when a date filter is applied."""
         if date_from and date_to and date_from > date_to:
             raise HTTPException(422, "From date must be on or before to date")
-        if not db.one("SELECT 1 FROM products WHERE id=%s AND spa_id=%s", (pid, u["spa"])):
+        if not db.one("SELECT 1 FROM products WHERE id=%s AND management_id=%s", (pid, u["management"])):
             raise HTTPException(404, "Product not found")
         return db.all("""WITH ledger AS (
                            SELECT m.id,m.movement_type,m.quantity_delta,m.reference,m.note,m.created_at,
@@ -101,12 +101,12 @@ def build(ctx) -> APIRouter:
                                       ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS balance_after
                            FROM product_stock_movements m
                            LEFT JOIN users actor ON actor.id=m.created_by
-                           WHERE m.spa_id=%s AND m.product_id=%s
+                           WHERE m.management_id=%s AND m.product_id=%s
                          )
                          SELECT *,COUNT(*) OVER() AS total_count FROM ledger
                          WHERE (%s IS NULL OR created_at::date >= %s)
                            AND (%s IS NULL OR created_at::date <= %s)
                          ORDER BY created_at DESC,id DESC LIMIT %s OFFSET %s""",
-                      (u["spa"], pid, date_from, date_from, date_to, date_to, limit, offset))
+                      (u["management"], pid, date_from, date_from, date_to, date_to, limit, offset))
 
     return router

@@ -20,8 +20,8 @@ class FakeTransaction:
 
     def one(self, sql, args=()):
         if sql.startswith("INSERT INTO api_idempotency_keys"):
-            spa_id, user_id, endpoint, key, digest = args
-            scope = (spa_id, user_id, endpoint, key)
+            management_id, user_id, endpoint, key, digest = args
+            scope = (management_id, user_id, endpoint, key)
             if scope in self.records:
                 return None
             record_id = self.next_id
@@ -29,14 +29,14 @@ class FakeTransaction:
             self.records[scope] = {"id": record_id, "request_hash": digest, "response": None}
             return {"id": record_id}
         if sql.startswith("SELECT id,request_hash,response"):
-            spa_id, user_id, endpoint, key = args
-            record = self.records.get((spa_id, user_id, endpoint, key))
+            management_id, user_id, endpoint, key = args
+            record = self.records.get((management_id, user_id, endpoint, key))
             return record
         raise AssertionError(f"Unexpected SQL: {sql}")
 
 
 class TestIdempotency(unittest.TestCase):
-    user = {"spa": 4, "id": 9}
+    user = {"management": 4, "id": 9}
 
     def test_hash_is_independent_of_object_key_order(self):
         self.assertEqual(request_hash({"amount": "50.00", "method": "cash"}),

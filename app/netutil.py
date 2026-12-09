@@ -3,10 +3,10 @@ import os
 
 
 def trusted_proxies() -> int:
-    """How many proxies in front of the API append to X-Forwarded-For (SPA_TRUSTED_PROXIES, default 1: Caddy/nginx).
+    """How many proxies in front of the API append to X-Forwarded-For (MANAGEMENT_TRUSTED_PROXIES, default 1: Caddy/nginx).
     0 means the API is exposed directly and the header is ignored."""
     try:
-        return max(0, int(os.environ.get("SPA_TRUSTED_PROXIES", "1")))
+        return max(0, int(os.environ.get("MANAGEMENT_TRUSTED_PROXIES", "1")))
     except ValueError:
         return 1
 

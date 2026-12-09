@@ -42,7 +42,7 @@ def build(ctx) -> APIRouter:
         """Weekly roster plus appointment and completed-work statistics for the chosen period."""
         lo, hi = period(month, date_from, date_to)
         therapist_filter = " AND t.id=%s" if therapist_id is not None else ""
-        args: list = [lo, hi, u["spa"]]
+        args: list = [lo, hi, u["management"]]
         if therapist_id is not None:
             args.append(therapist_id)
         rows = db.all(
@@ -57,20 +57,20 @@ def build(ctx) -> APIRouter:
                        COALESCE(SUM(ap.duration_min) FILTER (WHERE ap.status='completed'),0) AS completed_minutes,
                        COALESCE(SUM(ap.price) FILTER (WHERE ap.status='completed'),0) AS completed_revenue
                 FROM therapist_shift_assignments a
-                JOIN shifts sh ON sh.id=a.shift_id AND sh.spa_id=a.spa_id
-                JOIN therapists t ON t.id=a.therapist_id AND t.spa_id=a.spa_id
-                LEFT JOIN appointments ap ON ap.therapist_id=t.id AND ap.spa_id=a.spa_id
+                JOIN shifts sh ON sh.id=a.shift_id AND sh.management_id=a.management_id
+                JOIN therapists t ON t.id=a.therapist_id AND t.management_id=a.management_id
+                LEFT JOIN appointments ap ON ap.therapist_id=t.id AND ap.management_id=a.management_id
                      AND ap.start_at >= %s AND ap.start_at < %s
                      AND ((EXTRACT(DOW FROM ap.start_at)::int + 6) %% 7)=a.day_of_week
                      AND ap.start_at::time >= sh.start_time AND (ap.start_at + make_interval(mins => ap.duration_min))::time <= sh.end_time
-                WHERE a.spa_id=%s{therapist_filter}
+                WHERE a.management_id=%s{therapist_filter}
                 GROUP BY sh.id, sh.name, sh.start_time, sh.end_time, sh.is_active,
                          a.day_of_week, t.id, t.name
                 ORDER BY sh.start_time, sh.name, a.day_of_week, t.name""",
             tuple(args))
         templates = db.all(
-            "SELECT id, name, start_time, end_time, is_active FROM shifts WHERE spa_id=%s ORDER BY start_time,name",
-            (u["spa"],))
+            "SELECT id, name, start_time, end_time, is_active FROM shifts WHERE management_id=%s ORDER BY start_time,name",
+            (u["management"],))
         return {
             "month": month, "from": lo.isoformat(), "to": (hi - dt.timedelta(days=1)).isoformat(),
             "shifts": templates, "assignments": rows,
@@ -96,7 +96,7 @@ def build(ctx) -> APIRouter:
         therapist's count and amount with a per-service breakdown. `therapist_id` narrows everything but
         new_customers to one therapist."""
         lo, hi = period(month, date_from, date_to)
-        who, extra = " AND a.spa_id = %s", [u["spa"]]
+        who, extra = " AND a.management_id = %s", [u["management"]]
         for col, val in (("therapist_id", therapist_id), ("customer_id", customer_id), ("service_id", service_id)):
             if val is not None:
                 who += f" AND a.{col} = %s"
@@ -142,9 +142,9 @@ def build(ctx) -> APIRouter:
         for th in sorted(by_therapist.values(), key=lambda x: (-x["revenue"], x["therapist"].lower())):
             services = sorted((out(v) for v in th["services"].values()), key=lambda x: -x["revenue"])
             therapists.append({**out(th), "services": services})
-        # created_at is a timestamptz and the session zone is the spa's, so these are local calendar months
-        new_c = db.one("SELECT COUNT(*) AS n FROM customers WHERE spa_id=%s AND created_at >= %s AND created_at < %s",
-                       (u["spa"], lo, hi))["n"]
+        # created_at is a timestamptz and the session zone is the management's, so these are local calendar months
+        new_c = db.one("SELECT COUNT(*) AS n FROM customers WHERE management_id=%s AND created_at >= %s AND created_at < %s",
+                       (u["management"], lo, hi))["n"]
         rev = sum((payroll.money(r["price"]) for r in lines), payroll.money(0))
         # Money side: plan sales are cash in on the sale date; services later paid from a plan are not cash again.
         cust = " AND p.customer_id=%s" if customer_id is not None else ""
@@ -154,19 +154,19 @@ def build(ctx) -> APIRouter:
                        p.purchased_amount - COALESCE((SELECT SUM(x.amount) FROM plan_topups x WHERE x.plan_id=p.id),0)
                          AS amount, COALESCE(p.price_paid,0) AS price_paid, p.payment_method
                 FROM customer_plans p JOIN customers c ON c.id=p.customer_id
-                WHERE p.spa_id=%s AND p.paid_at >= %s AND p.paid_at < %s{cust}
+                WHERE p.management_id=%s AND p.paid_at >= %s AND p.paid_at < %s{cust}
                 UNION ALL
                 SELECT 'topup', x.paid_at, c.name, p.name, p.plan_type, x.amount, COALESCE(x.price_paid,0), x.payment_method
                 FROM plan_topups x JOIN customer_plans p ON p.id=x.plan_id JOIN customers c ON c.id=p.customer_id
-                WHERE x.spa_id=%s AND x.paid_at >= %s AND x.paid_at < %s{cust}
-                ORDER BY 2""", (u["spa"], lo, hi, *cargs, u["spa"], lo, hi, *cargs))
+                WHERE x.management_id=%s AND x.paid_at >= %s AND x.paid_at < %s{cust}
+                ORDER BY 2""", (u["management"], lo, hi, *cargs, u["management"], lo, hi, *cargs))
         pending = db.one(f"""SELECT COALESCE(SUM(v),0) AS v, COUNT(*) AS n FROM (
                                SELECT COALESCE(p.price_paid,0) AS v FROM customer_plans p
-                                WHERE p.spa_id=%s AND p.paid_at IS NULL{cust}
+                                WHERE p.management_id=%s AND p.paid_at IS NULL{cust}
                                UNION ALL
                                SELECT COALESCE(x.price_paid,0) FROM plan_topups x JOIN customer_plans p ON p.id=x.plan_id
-                                WHERE x.spa_id=%s AND x.paid_at IS NULL{cust}) q""",
-                         (u["spa"], *cargs, u["spa"], *cargs))
+                                WHERE x.management_id=%s AND x.paid_at IS NULL{cust}) q""",
+                         (u["management"], *cargs, u["management"], *cargs))
         plan_sales = sum((payroll.money(x["price_paid"]) for x in plan_rows), payroll.money(0))
         # money in and out by payment method: appointment payments (net of refunds), plan sales, expenses
         methods: dict[str, dict] = {}
@@ -177,10 +177,10 @@ def build(ctx) -> APIRouter:
         if therapist_id is None and service_id is None:
             for r in db.all(f"""SELECT p.method, SUM(p.amount - COALESCE((SELECT SUM(rf.amount) FROM payment_refunds rf
                                                                    WHERE rf.payment_id=p.id),0)) AS v
-                                FROM payments p WHERE p.spa_id=%s AND p.appointment_id IS NOT NULL
+                                FROM payments p WHERE p.management_id=%s AND p.appointment_id IS NOT NULL
                                   AND p.received_at >= %s AND p.received_at < %s
                                 {"AND p.customer_id=%s" if customer_id is not None else ""} GROUP BY 1""",
-                            (u["spa"], lo, hi, *cargs)):
+                            (u["management"], lo, hi, *cargs)):
                 bump(r["method"], "services", r["v"])
             for x in plan_rows:
                 bump(x["payment_method"], "plans", x["price_paid"])
@@ -192,30 +192,30 @@ def build(ctx) -> APIRouter:
         pos_totals = {"retail_sales": payroll.money(0), "retail_cost": payroll.money(0), "pos_tax": payroll.money(0), "tips": payroll.money(0)}
         if therapist_id is None and service_id is None:
             pos_filter = " AND ps.customer_id=%s" if customer_id is not None else ""
-            pos_args = (u["spa"], lo, hi, *cargs)
+            pos_args = (u["management"], lo, hi, *cargs)
             pos_method_filter = ""
             pos_method_args = ()
             if method:
                 if method in ("cash", "upi", "card", "bank_transfer", "other"):
                     pos_method_filter = """ AND EXISTS (
-                        SELECT 1 FROM payments pp WHERE pp.pos_sale_id=ps.id AND pp.spa_id=ps.spa_id
+                        SELECT 1 FROM payments pp WHERE pp.pos_sale_id=ps.id AND pp.management_id=ps.management_id
                           AND pp.method=%s)"""
                     pos_method_args = (method,)
                 else:
                     pos_method_filter = " AND FALSE"
             pos_totals = db.one(f"""SELECT
                     COALESCE((SELECT SUM(i.line_total-i.tax_amount) FROM pos_sales ps
-                              JOIN pos_sale_items i ON i.sale_id=ps.id AND i.spa_id=ps.spa_id
-                              WHERE ps.spa_id=%s AND ps.created_at >= %s AND ps.created_at < %s{pos_filter}{pos_method_filter}
+                              JOIN pos_sale_items i ON i.sale_id=ps.id AND i.management_id=ps.management_id
+                              WHERE ps.management_id=%s AND ps.created_at >= %s AND ps.created_at < %s{pos_filter}{pos_method_filter}
                                 AND i.item_type='product'),0) AS retail_sales,
                     COALESCE((SELECT SUM(i.cost_price*i.quantity) FROM pos_sales ps
-                              JOIN pos_sale_items i ON i.sale_id=ps.id AND i.spa_id=ps.spa_id
-                              WHERE ps.spa_id=%s AND ps.created_at >= %s AND ps.created_at < %s{pos_filter}{pos_method_filter}
+                              JOIN pos_sale_items i ON i.sale_id=ps.id AND i.management_id=ps.management_id
+                              WHERE ps.management_id=%s AND ps.created_at >= %s AND ps.created_at < %s{pos_filter}{pos_method_filter}
                                 AND i.item_type='product'),0) AS retail_cost,
                     COALESCE((SELECT SUM(ps.tax_amount) FROM pos_sales ps
-                              WHERE ps.spa_id=%s AND ps.created_at >= %s AND ps.created_at < %s{pos_filter}{pos_method_filter}),0) AS pos_tax,
+                              WHERE ps.management_id=%s AND ps.created_at >= %s AND ps.created_at < %s{pos_filter}{pos_method_filter}),0) AS pos_tax,
                     COALESCE((SELECT SUM(ps.tip_amount) FROM pos_sales ps
-                              WHERE ps.spa_id=%s AND ps.created_at >= %s AND ps.created_at < %s{pos_filter}{pos_method_filter}),0) AS tips""",
+                              WHERE ps.management_id=%s AND ps.created_at >= %s AND ps.created_at < %s{pos_filter}{pos_method_filter}),0) AS tips""",
                 (pos_args + pos_method_args) * 4)
             pos_totals = {k: payroll.money(v or 0) for k, v in pos_totals.items()}
             product_lines = db.all(f"""SELECT i.description AS product,
@@ -223,8 +223,8 @@ def build(ctx) -> APIRouter:
                         COALESCE(SUM(i.line_total-i.tax_amount),0) AS revenue,
                         COALESCE(SUM(i.cost_price*i.quantity),0) AS cost
                     FROM pos_sales ps
-                    JOIN pos_sale_items i ON i.sale_id=ps.id AND i.spa_id=ps.spa_id
-                    WHERE ps.spa_id=%s AND ps.created_at >= %s AND ps.created_at < %s{pos_filter}{pos_method_filter}
+                    JOIN pos_sale_items i ON i.sale_id=ps.id AND i.management_id=ps.management_id
+                    WHERE ps.management_id=%s AND ps.created_at >= %s AND ps.created_at < %s{pos_filter}{pos_method_filter}
                       AND i.item_type='product'
                     GROUP BY i.description ORDER BY revenue DESC, i.description""",
                 (pos_args + pos_method_args))
@@ -235,9 +235,9 @@ def build(ctx) -> APIRouter:
                            for x in product_lines]
         else:
             product_lines = []
-        # profit only makes sense for a whole month of the whole spa: payroll is monthly
+        # profit only makes sense for a whole month of the whole management: payroll is monthly
         exp_rows = [] if (therapist_id is not None or customer_id is not None or service_id is not None) \
-            else expenses_in(db, u["spa"], lo, hi)
+            else expenses_in(db, u["management"], lo, hi)
         exp_total = sum((payroll.money(x["amount"]) for x in exp_rows), payroll.money(0))
         for x in exp_rows:
             bump(x.get("payment_method") or ("other" if x["kind"] == "regular" else None), "expenses", x["amount"])
@@ -249,16 +249,16 @@ def build(ctx) -> APIRouter:
             # Otherwise deactivating a therapist after their last shift silently removes earned pay
             # from the month's payroll and profit calculation.
             payroll_staff = db.all("""SELECT t.* FROM therapists t
-                                      WHERE t.spa_id=%s AND (
+                                      WHERE t.management_id=%s AND (
                                         t.is_active
-                                        OR EXISTS (SELECT 1 FROM appointments a WHERE a.spa_id=t.spa_id
+                                        OR EXISTS (SELECT 1 FROM appointments a WHERE a.management_id=t.management_id
                                                    AND a.therapist_id=t.id AND a.status='completed'
                                                    AND a.start_at >= %s AND a.start_at < %s)
-                                        OR EXISTS (SELECT 1 FROM therapist_bonuses b WHERE b.spa_id=t.spa_id
+                                        OR EXISTS (SELECT 1 FROM therapist_bonuses b WHERE b.management_id=t.management_id
                                                    AND b.therapist_id=t.id AND b.on_date >= %s AND b.on_date < %s)
-                                        OR EXISTS (SELECT 1 FROM therapist_deductions d WHERE d.spa_id=t.spa_id
+                                        OR EXISTS (SELECT 1 FROM therapist_deductions d WHERE d.management_id=t.management_id
                                                    AND d.therapist_id=t.id AND d.on_date >= %s AND d.on_date < %s)
-                                      )""", (u["spa"], lo, hi, lo, hi, lo, hi))
+                                      )""", (u["management"], lo, hi, lo, hi, lo, hi))
             pay = sum((payroll.money(payroll.compute_payslip(db, t, month)["net_pay"])
                        for t in payroll_staff), payroll.money(0))
         if method:
@@ -364,13 +364,13 @@ def build(ctx) -> APIRouter:
         for key, table, val in (("therapist", "therapists", therapist_id), ("customer", "customers", customer_id),
                                 ("service", "services", service_id)):
             if val is not None:
-                row = db.one(f"SELECT name FROM {table} WHERE id=%s AND spa_id=%s", (val, user["spa"]))
+                row = db.one(f"SELECT name FROM {table} WHERE id=%s AND management_id=%s", (val, user["management"]))
                 if not row:
                     raise HTTPException(404, f"{key.title()} not found")
                 r[key] = row["name"]
                 parts.append(re.sub(r"[^A-Za-z0-9_-]", "_", row["name"]))
         period = month or f"{r['from']}_to_{r['to']}"
-        return r, payroll.file_name(user["spa_name"], "Revenue-Report", period, *parts)
+        return r, payroll.file_name(user["management_name"], "Revenue-Report", period, *parts)
 
     @router.get("/api/reports/summary/pdf")
     def summary_pdf(month: str | None = Query(None), therapist_id: int | None = Query(None),
@@ -380,7 +380,7 @@ def build(ctx) -> APIRouter:
                     customer_id: int | None = Query(None), service_id: int | None = Query(None), user=Depends(admin)):
         """The same report as /api/reports/summary (same filters), as a PDF to download or print."""
         r, name = report_for(month, therapist_id, date_from, date_to, customer_id, service_id, user, method)
-        return Response(payroll.report_pdf(r, user["spa_name"]), media_type="application/pdf",
+        return Response(payroll.report_pdf(r, user["management_name"]), media_type="application/pdf",
                         headers={"Content-Disposition": f'attachment; filename="{name}.pdf"'})
 
     @router.get("/api/reports/summary/xlsx")
@@ -391,7 +391,7 @@ def build(ctx) -> APIRouter:
                      customer_id: int | None = Query(None), service_id: int | None = Query(None), user=Depends(admin)):
         """The same report as an Excel workbook (Summary, Services done, By therapist, Plan sales)."""
         r, name = report_for(month, therapist_id, date_from, date_to, customer_id, service_id, user, method)
-        return Response(payroll.report_xlsx(r, user["spa_name"]),
+        return Response(payroll.report_xlsx(r, user["management_name"]),
                         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                         headers={"Content-Disposition": f'attachment; filename="{name}.xlsx"'})
 
@@ -442,17 +442,17 @@ def build(ctx) -> APIRouter:
                        p.purchased_amount - COALESCE((SELECT SUM(x.amount) FROM plan_topups x WHERE x.plan_id=p.id),0)
                          AS initial_amount
                 FROM customer_plans p JOIN customers c ON c.id=p.customer_id
-                WHERE p.spa_id=%s AND p.created_at >= %s AND p.created_at < %s{customer_filter}
+                WHERE p.management_id=%s AND p.created_at >= %s AND p.created_at < %s{customer_filter}
                 ORDER BY p.created_at DESC, p.id DESC""",
-            (u["spa"], lo, hi, *customer_args))
+            (u["management"], lo, hi, *customer_args))
 
         balance_filter = " AND customer_id=%s" if customer_id is not None else ""
         available = db.all(
             f"""SELECT plan_type, COALESCE(SUM(balance),0) AS balance
                 FROM customer_plans
-                WHERE spa_id=%s AND (expires_on IS NULL OR expires_on >= CURRENT_DATE){balance_filter}
+                WHERE management_id=%s AND (expires_on IS NULL OR expires_on >= CURRENT_DATE){balance_filter}
                 GROUP BY plan_type""",
-            (u["spa"], *customer_args))
+            (u["management"], *customer_args))
 
         redemption_customer_filter = " AND p.customer_id=%s" if customer_id is not None else ""
         redemptions = db.all(
@@ -466,11 +466,11 @@ def build(ctx) -> APIRouter:
                 JOIN appointments a ON a.id=r.appointment_id
                 JOIN services s ON s.id=a.service_id
                 JOIN therapists t ON t.id=a.therapist_id
-                WHERE r.spa_id=%s
+                WHERE r.management_id=%s
                   AND ((r.created_at >= %s AND r.created_at < %s)
                     OR (r.reversed_at >= %s AND r.reversed_at < %s)){redemption_customer_filter}
                 ORDER BY GREATEST(r.created_at, COALESCE(r.reversed_at, r.created_at)) DESC, r.id DESC""",
-            (u["spa"], lo, hi, lo, hi, *customer_args))
+            (u["management"], lo, hi, lo, hi, *customer_args))
 
         activity = db.one(
             f"""SELECT
@@ -479,17 +479,17 @@ def build(ctx) -> APIRouter:
                   COALESCE(SUM(r.amount) FILTER (WHERE r.unit='hours' AND r.reversed_at >= %s AND r.reversed_at < %s),0) AS reversed_hours,
                   COALESCE(SUM(r.amount) FILTER (WHERE r.unit='rupees' AND r.reversed_at >= %s AND r.reversed_at < %s),0) AS reversed_rupees
                 FROM plan_redemptions r JOIN customer_plans p ON p.id=r.plan_id
-                WHERE r.spa_id=%s
+                WHERE r.management_id=%s
                   AND ((r.created_at >= %s AND r.created_at < %s)
                     OR (r.reversed_at >= %s AND r.reversed_at < %s)){redemption_customer_filter}""",
-            (lo, hi, lo, hi, lo, hi, lo, hi, u["spa"], lo, hi, lo, hi, *customer_args)) or {}
+            (lo, hi, lo, hi, lo, hi, lo, hi, u["management"], lo, hi, lo, hi, *customer_args)) or {}
 
         topups = db.one(
             f"""SELECT COALESCE(SUM(x.amount) FILTER (WHERE p.plan_type='hours'),0) AS hours,
                        COALESCE(SUM(x.amount) FILTER (WHERE p.plan_type='rupees'),0) AS rupees, COUNT(*) AS n
                 FROM plan_topups x JOIN customer_plans p ON p.id=x.plan_id
-                WHERE x.spa_id=%s AND x.created_at >= %s AND x.created_at < %s{customer_filter}""",
-            (u["spa"], lo, hi, *customer_args)) or {}
+                WHERE x.management_id=%s AND x.created_at >= %s AND x.created_at < %s{customer_filter}""",
+            (u["management"], lo, hi, *customer_args)) or {}
 
         def total(items, key):
             return round(sum(float(x.get(key) or 0) for x in items), 2)

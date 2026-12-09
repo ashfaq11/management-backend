@@ -15,7 +15,7 @@ from app.main import create_app
 DSN = os.environ.get("TEST_PG_DSN")  # e.g. postgresql://management:management@localhost:5432/management (needs CREATE SCHEMA rights)
 
 
-def spa_today() -> str:
+def management_today() -> str:
     return datetime.now(ZoneInfo("Asia/Kolkata")).date().isoformat()
 
 
@@ -49,7 +49,7 @@ class Base(unittest.TestCase):
                     self.c.put(f"/api/customers/{m.group(1)}/plans/{pid}",
                                json={"name": json.get("name", "Plan"), "expires_on": json["expires_on"]}, headers=headers)
                 return r
-            if url == "/api/spas" and json is not None:
+            if url == "/api/managements" and json is not None:
                 json = {"contact_phone": "9990001234", "address": "1 Main Road, Town", "rooms": 3, "therapist_count": 2,
                         "owner_name": "Owner", "owner_phone": "9990005678", **json}
             return raw(url, json=json, headers=headers, **kw)
@@ -93,15 +93,15 @@ class TestAuth(Base):
 
 
 class TestFlow(Base):
-    def test_spa_logo_is_scoped_and_validated(self):
+    def test_management_logo_is_scoped_and_validated(self):
         logo = "data:image/png;base64,aGVsbG8="
-        saved = self.c.put("/api/spa/logo", json={"logo_data_url": logo}, headers=self.h)
+        saved = self.c.put("/api/management/logo", json={"logo_data_url": logo}, headers=self.h)
         self.assertEqual(saved.status_code, 200)
-        self.assertEqual(self.c.get("/api/spa/logo", headers=self.h).json()["logo_data_url"], logo)
-        bad = self.c.put("/api/spa/logo", json={"logo_data_url": "https://example.com/logo.png"}, headers=self.h)
+        self.assertEqual(self.c.get("/api/management/logo", headers=self.h).json()["logo_data_url"], logo)
+        bad = self.c.put("/api/management/logo", json={"logo_data_url": "https://example.com/logo.png"}, headers=self.h)
         self.assertEqual(bad.status_code, 422)
-        self.assertEqual(self.c.put("/api/spa/logo", json={"logo_data_url": None}, headers=self.h).status_code, 200)
-        self.assertIsNone(self.c.get("/api/spa/logo", headers=self.h).json()["logo_data_url"])
+        self.assertEqual(self.c.put("/api/management/logo", json={"logo_data_url": None}, headers=self.h).status_code, 200)
+        self.assertIsNone(self.c.get("/api/management/logo", headers=self.h).json()["logo_data_url"])
 
     def test_duplicate_phone(self):
         self.seed()
@@ -506,7 +506,7 @@ class TestPostgres(Base):
             c.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
 
     def test_starts_without_superadmin_password(self):
-        with self.assertLogs("spa", level="WARNING") as logs:
+        with self.assertLogs("management", level="WARNING") as logs:
             app, _ = self._fresh_app({"ADMIN_PASSWORD": "TestAdmin!2345"})
         self.assertTrue(any("SUPERADMIN_PASSWORD" in m for m in logs.output))
         roles = [r["role"] for r in app.state.db.all("SELECT role FROM users ORDER BY id")]
@@ -579,16 +579,16 @@ class TestPOS(Base):
         payment_receipt = self.c.get(f"/api/payments/{invoice['payment_ids'][0]}/receipt", headers=self.h)
         self.assertEqual(payment_receipt.status_code, 200)
         self.assertTrue(payment_receipt.content.startswith(b"%PDF"))
-        self.assertEqual(self.c.get(f"/api/pos/sales?received_on={spa_today()}", headers=self.h).json()[0]["invoice_number"],
+        self.assertEqual(self.c.get(f"/api/pos/sales?received_on={management_today()}", headers=self.h).json()[0]["invoice_number"],
                          invoice["invoice_number"])
         self.assertEqual(self.c.get(f"/api/pos/appointments?customer_id={customer}", headers=self.h).json(), [])
-        activity = self.c.get(f"/api/payments?received_on={spa_today()}", headers=self.h).json()
+        activity = self.c.get(f"/api/payments?received_on={management_today()}", headers=self.h).json()
         self.assertTrue(any(x["invoice_number"] == invoice["invoice_number"] for x in activity))
         refreshed_customer = self.c.get(f"/api/customers/{customer}", headers=self.h).json()
         self.assertTrue(any(x["invoice_number"] == invoice["invoice_number"] for x in refreshed_customer["payments"]))
-        settlement = self.c.get(f"/api/payments/settlement?received_on={spa_today()}", headers=self.h).json()
+        settlement = self.c.get(f"/api/payments/settlement?received_on={management_today()}", headers=self.h).json()
         self.assertEqual(settlement["gross"], 3691.0)
-        summary = self.c.get(f"/api/reports/summary?month={spa_today()[:7]}", headers=self.h).json()  # the sale is made now
+        summary = self.c.get(f"/api/reports/summary?month={management_today()[:7]}", headers=self.h).json()  # the sale is made now
         self.assertEqual((summary["retail_sales"], summary["retail_cost"], summary["retail_gross_margin"]),
                          (540.0, 200.0, 340.0))
         self.assertEqual(summary["product_lines"], [{
@@ -631,7 +631,7 @@ class TestPOS(Base):
         self.assertEqual(refund.status_code, 409, refund.text)
         detail = self.c.get(f"/api/customers/{customer}", headers=self.h).json()
         self.assertEqual(detail["plans"][0]["balance"], 5.0)
-        settlement = self.c.get(f"/api/payments/settlement?received_on={spa_today()}", headers=self.h).json()
+        settlement = self.c.get(f"/api/payments/settlement?received_on={management_today()}", headers=self.h).json()
         self.assertEqual((settlement["gross"], settlement["refunds"], settlement["net"]),
                          (1200.0, 0.0, 1200.0))
 
@@ -652,7 +652,7 @@ class TestPOS(Base):
         over = self.c.post(f"/api/payments/{payment_ids[0]}/refunds",
                            json={"amount": 61, "reason": "Over refund"}, headers=self.h)
         self.assertEqual(over.status_code, 409)
-        settlement = self.c.get(f"/api/payments/settlement?received_on={spa_today()}", headers=self.h).json()
+        settlement = self.c.get(f"/api/payments/settlement?received_on={management_today()}", headers=self.h).json()
         self.assertEqual((settlement["gross"], settlement["refunds"], settlement["net"]),
                          (300.0, 100.0, 200.0))
 
@@ -672,18 +672,18 @@ class TestTenancy(Base):
         tok = self.c.post("/api/auth/login", json={"username": "superadmin", "password": "TestSuper!2345"}).json()["token"]
         return {"Authorization": f"Bearer {tok}"}
 
-    def test_spas_are_isolated(self):
+    def test_managements_are_isolated(self):
         sa = self.sa()
         t1, sv1, cust1 = self.seed()
-        r = self.c.post("/api/spas", json={"name": "Lotus", "admin_username": "lotus", "admin_password": "lotus12345"},
+        r = self.c.post("/api/managements", json={"name": "Lotus", "admin_username": "lotus", "admin_password": "lotus12345"},
                         headers=sa)
         self.assertEqual(r.status_code, 201, r.text)
-        spa2 = r.json()["id"]
+        management2 = r.json()["id"]
         tok = self.c.post("/api/auth/login", json={"username": "lotus", "password": "lotus12345"}).json()["token"]
         h2 = {"Authorization": f"Bearer {tok}"}
         self.assertEqual(self.c.get("/api/customers", headers=h2).json(), [])
         self.assertEqual(self.c.get("/api/therapists", headers=h2).json(), [])
-        # same phone is fine in another spa
+        # same phone is fine in another management
         self.assertEqual(self.c.post("/api/customers", json={"name": "R", "phone": "9990001111"}, headers=h2).status_code, 201)
         cid1 = self.c.get("/api/customers", headers=self.h).json()[0]["id"]
         self.assertEqual(self.c.get(f"/api/customers/{cid1}", headers=h2).status_code, 404)
@@ -707,17 +707,17 @@ class TestTenancy(Base):
                                      json={"amount":10,"reason":"cross tenant"}, headers=h2).status_code, 404)
         # the lotus admin sees only its own logins
         self.assertEqual({u["username"] for u in self.c.get("/api/users", headers=h2).json()}, {"lotus"})
-        # superadmin picks a spa with the header
+        # superadmin picks a management with the header
         self.assertEqual(self.c.get("/api/customers", headers=sa).status_code, 400)
-        self.assertEqual(len(self.c.get("/api/customers", headers={**sa, "X-Spa-Id": str(spa2)}).json()), 1)
-        self.assertEqual(len(self.c.get("/api/spas", headers=sa).json()), 2)
-        self.assertEqual([p["id"] for p in self.c.get("/api/spas", headers=h2).json()], [spa2])
+        self.assertEqual(len(self.c.get("/api/customers", headers={**sa, "X-Management-Id": str(management2)}).json()), 1)
+        self.assertEqual(len(self.c.get("/api/managements", headers=sa).json()), 2)
+        self.assertEqual([p["id"] for p in self.c.get("/api/managements", headers=h2).json()], [management2])
 
-    def test_deactivated_spa_blocks_its_users(self):
+    def test_deactivated_management_blocks_its_users(self):
         sa = self.sa()
-        spa2 = self.c.post("/api/spas", json={"name": "Lotus", "admin_username": "lotus", "admin_password": "lotus12345"},
+        management2 = self.c.post("/api/managements", json={"name": "Lotus", "admin_username": "lotus", "admin_password": "lotus12345"},
                            headers=sa).json()["id"]
-        self.assertEqual(self.c.put(f"/api/spas/{spa2}", json={"name": "Lotus", "is_active": False}, headers=sa).status_code, 200)
+        self.assertEqual(self.c.put(f"/api/managements/{management2}", json={"name": "Lotus", "is_active": False}, headers=sa).status_code, 200)
         r = self.c.post("/api/auth/login", json={"username": "lotus", "password": "lotus12345"})
         self.assertEqual(r.status_code, 401)
 
@@ -878,7 +878,7 @@ class TestCustomerPlans(Base):
         done = self.complete(a, "hours")
         self.assertEqual(done.status_code, 200, done.text)
 
-        r = self.c.get(f"/api/reports/plans?month={spa_today()[:7]}", headers=self.h)  # plans are created now
+        r = self.c.get(f"/api/reports/plans?month={management_today()[:7]}", headers=self.h)  # plans are created now
         self.assertEqual(r.status_code, 200, r.text)
         data = r.json()
         summary = data["summary"]
@@ -916,14 +916,14 @@ class TestCustomerPlans(Base):
         sa = self.c.post("/api/auth/login", json={"username": "superadmin", "password": "TestSuper!2345"}).json()["token"]
         sa_headers = {"Authorization": f"Bearer {sa}"}
         _, _, c = self.seed()
-        r = self.c.post("/api/spas", json={"name": "Lotus", "admin_username": "lotus", "admin_password": "lotus12345"},
+        r = self.c.post("/api/managements", json={"name": "Lotus", "admin_username": "lotus", "admin_password": "lotus12345"},
                         headers=sa_headers)
-        spa2 = r.json()["id"]
+        management2 = r.json()["id"]
         tok = self.c.post("/api/auth/login", json={"username": "lotus", "password": "lotus12345"}).json()["token"]
         h2 = {"Authorization": f"Bearer {tok}"}
         self.assertEqual(self.c.post(f"/api/customers/{c}/plans",
-                         json={"name": "Wrong spa", "plan_type": "hours", "amount": 2, "payment_method": "cash"}, headers=h2).status_code, 403)
-        # assigning in another spa: the customer and the package are both invisible there
+                         json={"name": "Wrong management", "plan_type": "hours", "amount": 2, "payment_method": "cash"}, headers=h2).status_code, 403)
+        # assigning in another management: the customer and the package are both invisible there
         self.assertEqual(self.c.post(f"/api/customers/{c}/plans/assign", json={"package_id": 1, "payment_method": "cash"},
                                      headers=h2).status_code, 404)
 
@@ -1094,9 +1094,9 @@ class TestPriorityOneOperations(Base):
         self.assertEqual(rows[0]["paid_amount"], 1900.0)
         self.assertEqual(rows[0]["balance_due"], 100.0)
         self.assertEqual(rows[0]["payment_status"],"partial")
-        settlement = self.c.get("/api/payments/settlement?received_on="+spa_today(),headers=self.h).json()
+        settlement = self.c.get("/api/payments/settlement?received_on="+management_today(),headers=self.h).json()
         self.assertEqual((settlement["gross"],settlement["refunds"],settlement["net"]),(2000.0,100.0,1900.0))
-        activity=self.c.get("/api/payments?received_on="+spa_today(),headers=self.h).json()
+        activity=self.c.get("/api/payments?received_on="+management_today(),headers=self.h).json()
         self.assertEqual(sum(1 for x in activity if x["event_type"]=="payment"),2)
         self.assertEqual(sum(1 for x in activity if x["event_type"]=="refund"),1)
         self.assertTrue(all(x["payment_id"] for x in activity))
@@ -1159,7 +1159,7 @@ class TestPriorityOneOperations(Base):
                                      json={"amount": 10}, headers=h).status_code, 403)
         self.assertEqual(self.c.get("/api/payments/settlement", headers=h).status_code, 200)
 
-    def test_payment_receipt_is_available_to_spa_member(self):
+    def test_payment_receipt_is_available_to_management_member(self):
         t, s, c = self.seed()
         a = self.booking(t, s, c, "2026-11-20T10:00").json()["id"]
         payment = self.c.post(f"/api/appointments/{a}/payments",
@@ -1203,7 +1203,7 @@ class TestPriorityOneOperations(Base):
         self.c.post(f"/api/appointments/{a}/payments",json={"amount":300,"method":"upi"},headers=self.h)
         self.post("/api/users",username="summaryuser",password="summary123",role="staff")
         token=self.c.post("/api/auth/login",json={"username":"summaryuser","password":"summary123"}).json()["token"]
-        response=self.c.get("/api/payments/settlement?received_on="+spa_today(),headers={"Authorization":f"Bearer {token}"})
+        response=self.c.get("/api/payments/settlement?received_on="+management_today(),headers={"Authorization":f"Bearer {token}"})
         self.assertEqual(response.status_code,200,response.text)
         self.assertEqual(response.json()["gross"],300.0)
 

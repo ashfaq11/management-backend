@@ -1,8 +1,8 @@
 """Server-side Gemini assistant for StudioDesk business metrics.
 
-Only aggregated, spa-scoped operational and financial figures are sent to Gemini.
+Only aggregated, management-scoped operational and financial figures are sent to Gemini.
 No customer names, phone numbers, payment references, credentials or raw records leave
-the application. The Gemini key is stored server-side per spa.
+the application. The Gemini key is stored server-side per management.
 """
 from __future__ import annotations
 
@@ -29,8 +29,8 @@ class AskIn(BaseModel):
     history: list[AskTurn] = Field(default_factory=list, max_length=10)
 
 
-def business_context(db, spa_id: int) -> dict:
-    """Build a compact live snapshot; every query is scoped to the active spa."""
+def business_context(db, management_id: int) -> dict:
+    """Build a compact live snapshot; every query is scoped to the active management."""
     today = db.one(
         """SELECT COUNT(*) AS total,
                   COUNT(*) FILTER (WHERE status='booked') AS booked,
@@ -38,8 +38,8 @@ def business_context(db, spa_id: int) -> dict:
                   COUNT(*) FILTER (WHERE status='cancelled') AS cancelled,
                   COUNT(*) FILTER (WHERE status='no_show') AS no_show,
                   COALESCE(SUM(price) FILTER (WHERE status='completed'),0) AS completed_value
-           FROM appointments WHERE spa_id=%s AND start_at::date=CURRENT_DATE""",
-        (spa_id,),
+           FROM appointments WHERE management_id=%s AND start_at::date=CURRENT_DATE""",
+        (management_id,),
     )
     month = db.one(
         """SELECT COUNT(*) AS total,
@@ -48,69 +48,69 @@ def business_context(db, spa_id: int) -> dict:
                   COUNT(*) FILTER (WHERE status='cancelled') AS cancelled,
                   COUNT(*) FILTER (WHERE status='no_show') AS no_show,
                   COALESCE(SUM(price) FILTER (WHERE status='completed'),0) AS completed_value
-           FROM appointments WHERE spa_id=%s
+           FROM appointments WHERE management_id=%s
              AND start_at >= date_trunc('month', CURRENT_DATE)
              AND start_at < date_trunc('month', CURRENT_DATE) + interval '1 month'""",
-        (spa_id,),
+        (management_id,),
     )
     customers = db.one(
         """SELECT COUNT(*) AS total,
                   COUNT(*) FILTER (WHERE created_at >= date_trunc('month', CURRENT_DATE)) AS added_this_month
-           FROM customers WHERE spa_id=%s""",
-        (spa_id,),
+           FROM customers WHERE management_id=%s""",
+        (management_id,),
     )
     payments = db.one(
         """SELECT COALESCE(SUM(amount),0) AS gross, COUNT(*) AS count
-           FROM payments WHERE spa_id=%s AND received_at >= date_trunc('month', CURRENT_DATE)
+           FROM payments WHERE management_id=%s AND received_at >= date_trunc('month', CURRENT_DATE)
              AND received_at < date_trunc('month', CURRENT_DATE) + interval '1 month'""",
-        (spa_id,),
+        (management_id,),
     )
     refunds = db.one(
         """SELECT COALESCE(SUM(amount),0) AS total, COUNT(*) AS count
-           FROM payment_refunds WHERE spa_id=%s AND refunded_at >= date_trunc('month', CURRENT_DATE)
+           FROM payment_refunds WHERE management_id=%s AND refunded_at >= date_trunc('month', CURRENT_DATE)
              AND refunded_at < date_trunc('month', CURRENT_DATE) + interval '1 month'""",
-        (spa_id,),
+        (management_id,),
     )
     expenses = db.one(
         """SELECT COALESCE(SUM(amount),0) AS total, COUNT(*) AS count
-           FROM expenses WHERE spa_id=%s AND on_date >= date_trunc('month', CURRENT_DATE)::date
+           FROM expenses WHERE management_id=%s AND on_date >= date_trunc('month', CURRENT_DATE)::date
              AND on_date < (date_trunc('month', CURRENT_DATE) + interval '1 month')::date""",
-        (spa_id,),
+        (management_id,),
     )
     pos = db.one(
         """SELECT COUNT(*) AS sales, COALESCE(SUM(total),0) AS total
-           FROM pos_sales WHERE spa_id=%s AND created_at >= date_trunc('month', CURRENT_DATE)
+           FROM pos_sales WHERE management_id=%s AND created_at >= date_trunc('month', CURRENT_DATE)
              AND created_at < date_trunc('month', CURRENT_DATE) + interval '1 month'""",
-        (spa_id,),
+        (management_id,),
     )
     services = db.all(
         """SELECT s.name, COUNT(*) AS visits, COALESCE(SUM(a.price),0) AS revenue
-           FROM appointments a JOIN services s ON s.id=a.service_id AND s.spa_id=a.spa_id
-           WHERE a.spa_id=%s AND a.status='completed'
+           FROM appointments a JOIN services s ON s.id=a.service_id AND s.management_id=a.management_id
+           WHERE a.management_id=%s AND a.status='completed'
              AND a.start_at >= date_trunc('month', CURRENT_DATE)
              AND a.start_at < date_trunc('month', CURRENT_DATE) + interval '1 month'
            GROUP BY s.id,s.name ORDER BY revenue DESC LIMIT 8""",
-        (spa_id,),
+        (management_id,),
     )
     team = db.all(
         """SELECT t.name, COUNT(a.id) AS completed_visits, COALESCE(SUM(a.price),0) AS revenue
-           FROM therapists t LEFT JOIN appointments a ON a.therapist_id=t.id AND a.spa_id=t.spa_id
+           FROM therapists t LEFT JOIN appointments a ON a.therapist_id=t.id AND a.management_id=t.management_id
              AND a.status='completed' AND a.start_at >= date_trunc('month', CURRENT_DATE)
              AND a.start_at < date_trunc('month', CURRENT_DATE) + interval '1 month'
-           WHERE t.spa_id=%s AND t.is_active GROUP BY t.id,t.name ORDER BY revenue DESC LIMIT 8""",
-        (spa_id,),
+           WHERE t.management_id=%s AND t.is_active GROUP BY t.id,t.name ORDER BY revenue DESC LIMIT 8""",
+        (management_id,),
     )
     stock = db.one(
         """SELECT COUNT(*) AS active_products,
                   COUNT(*) FILTER (WHERE stock_qty <= low_stock_qty) AS low_stock
-           FROM products WHERE spa_id=%s AND is_active""",
-        (spa_id,),
+           FROM products WHERE management_id=%s AND is_active""",
+        (management_id,),
     )
     memberships = db.one(
         """SELECT COUNT(*) AS active_memberships, COALESCE(SUM(balance),0) AS remaining_balance
-           FROM customer_plans WHERE spa_id=%s AND balance > 0
+           FROM customer_plans WHERE management_id=%s AND balance > 0
              AND (expires_on IS NULL OR expires_on >= CURRENT_DATE)""",
-        (spa_id,),
+        (management_id,),
     )
     return {
         "currency": "INR",
@@ -154,7 +154,7 @@ HOW TO ANSWER
 - Indian formatting: ₹ with Indian digit grouping (₹1,23,456), dates like 5 Dec 2026, times in IST.
 - Reply in the user's language and script (English, Hindi, Kannada, Telugu, Urdu...). Keep it short;
   no tables unless asked; no preamble like "Based on the data provided".
-- Say "the business" or use its name, never assume it is a spa.
+- Say "the business" or use its name, never assume it is a management.
 
 SCREENS (to point the user to details)
 - Reports > Overview (summary, daily and monthly closing) · Sales (all visits, payments, pending dues,

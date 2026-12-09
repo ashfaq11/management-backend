@@ -13,9 +13,9 @@ def build(ctx) -> APIRouter:
     current_user = ctx.current_user
 
     def user_in_scope(t, me, uid, lock=False):
-        row = t.one("SELECT id,role,spa_id,is_active FROM users WHERE id=%s" + (" FOR UPDATE" if lock else ""), (uid,))
-        # an admin sees only their own spa's logins, and changes only staff (and themselves for passwords)
-        if not row or (me["role"] != "superadmin" and row["spa_id"] != me["spa_id"]):
+        row = t.one("SELECT id,role,management_id,is_active FROM users WHERE id=%s" + (" FOR UPDATE" if lock else ""), (uid,))
+        # an admin sees only their own management's logins, and changes only staff (and themselves for passwords)
+        if not row or (me["role"] != "superadmin" and row["management_id"] != me["management_id"]):
             raise HTTPException(404, "User not found")
         return row
 
@@ -23,11 +23,11 @@ def build(ctx) -> APIRouter:
     def users(me=Depends(current_user)):
         if me["role"] == "staff":
             raise HTTPException(403, "Admin only")
-        sql = """SELECT u.id,u.username,u.role,u.is_active,u.spa_id,p.name AS spa,u.last_login_at,u.login_count FROM users u
-                 LEFT JOIN spas p ON p.id=u.spa_id"""
+        sql = """SELECT u.id,u.username,u.role,u.is_active,u.management_id,p.name AS management,u.last_login_at,u.login_count FROM users u
+                 LEFT JOIN managements p ON p.id=u.management_id"""
         if me["role"] == "superadmin":
             return db.all(sql + " ORDER BY p.name NULLS FIRST, lower(u.username)")
-        return db.all(sql + " WHERE u.spa_id=%s ORDER BY lower(u.username)", (me["spa_id"],))
+        return db.all(sql + " WHERE u.management_id=%s ORDER BY lower(u.username)", (me["management_id"],))
 
     @router.post("/api/users", status_code=201)
     def add_user(b: UserIn, me=Depends(current_user)):
@@ -36,14 +36,14 @@ def build(ctx) -> APIRouter:
         if me["role"] == "admin":
             if b.role != "staff":
                 raise HTTPException(403, "An admin can create staff logins only; ask the superadmin for an admin")
-            spa = me["spa_id"]
+            management = me["management_id"]
         else:
-            spa = None if b.role == "superadmin" else (b.spa_id or me["spa"])
-            if b.role != "superadmin" and (not spa or not db.one("SELECT 1 FROM spas WHERE id=%s", (spa,))):
+            management = None if b.role == "superadmin" else (b.management_id or me["management"])
+            if b.role != "superadmin" and (not management or not db.one("SELECT 1 FROM managements WHERE id=%s", (management,))):
                 raise HTTPException(422, "Choose the business for this login")
         try:
-            return {"id": db.insert("INSERT INTO users(username,password_hash,role,spa_id) VALUES(%s,%s,%s,%s)",
-                                    (b.username.strip(), security.hash_password(b.password), b.role, spa))}
+            return {"id": db.insert("INSERT INTO users(username,password_hash,role,management_id) VALUES(%s,%s,%s,%s)",
+                                    (b.username.strip(), security.hash_password(b.password), b.role, management))}
         except pgerr.UniqueViolation:
             raise HTTPException(409, "Username taken")
 
