@@ -45,7 +45,7 @@ class TestSchemaFiles(unittest.TestCase):
         self.assertIn("nested savepoint inside the request transaction", database)
 
     def test_attendance_only_deducts_recorded_absences_on_scheduled_days(self):
-        source = (ROOT / "app" / "main.py").read_text()
+        source = "\n".join(f.read_text() for f in sorted((ROOT / "app").rglob("*.py")))  # routes live in app/routes/
         self.assertIn("CASE WHEN ab.id IS NULL THEN 0 WHEN ab.half_day THEN 0.5 ELSE 1 END", source)
         self.assertIn("NOT EXISTS (SELECT 1 FROM therapist_shift_assignments", source)
 
