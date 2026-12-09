@@ -12,12 +12,12 @@ jobs:
     services:
       postgres:
         image: postgres:16
-        env: { POSTGRES_USER: spa, POSTGRES_PASSWORD: spa, POSTGRES_DB: spa }
+        env: { POSTGRES_USER: management, POSTGRES_PASSWORD: management, POSTGRES_DB: management }
         ports: ["5432:5432"]
         options: >-
-          --health-cmd "pg_isready -U spa -d spa" --health-interval 5s --health-timeout 5s --health-retries 10
+          --health-cmd "pg_isready -U management -d management" --health-interval 5s --health-timeout 5s --health-retries 10
     env:
-      TEST_PG_DSN: postgresql://spa:spa@localhost:5432/spa
+      TEST_PG_DSN: postgresql://management:management@localhost:5432/management
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

@@ -8,9 +8,9 @@ The web UI lives in the separate `management-ui` (Angular) repo.
 docker compose up --build            # Postgres 16 + API on http://localhost:8080  (docs at /docs)
 # or, with your own Postgres:
 pip install -r requirements.txt
-PG_DSN=postgresql://spa:spa@localhost:5432/spa ADMIN_PASSWORD='choose-one' SUPERADMIN_PASSWORD='choose-another' python -m app
+PG_DSN=postgresql://management:management@localhost:5432/management ADMIN_PASSWORD='choose-one' SUPERADMIN_PASSWORD='choose-another' python -m app
 # tests (each test gets a throw-away schema; without TEST_PG_DSN they are skipped)
-TEST_PG_DSN=postgresql://spa:spa@localhost:5432/spa python -m unittest discover -s tests -t .
+TEST_PG_DSN=postgresql://management:management@localhost:5432/management python -m unittest discover -s tests -t .
 ```
 
 | Env | Default | Meaning |

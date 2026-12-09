@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 
 from app.main import create_app
 
-DSN = os.environ.get("TEST_PG_DSN")  # e.g. postgresql://spa:spa@localhost:5432/spa (needs CREATE SCHEMA rights)
+DSN = os.environ.get("TEST_PG_DSN")  # e.g. postgresql://management:management@localhost:5432/management (needs CREATE SCHEMA rights)
 
 
 def spa_today() -> str:
