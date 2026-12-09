@@ -253,6 +253,42 @@ class TestAppointmentDiscountIsShown(Base):
         self.assertEqual(rep["lines"][0]["discount"], 500)
 
 
+@unittest.skipUnless(DSN, "set TEST_PG_DSN to run the tests against a Postgres database")
+class TestCustomerMembershipsPage(Base):
+    def plan(self, cust, **body):
+        r = self.c.post(f"/api/customers/{cust}/plans", json={"payment_method": "cash", **body}, headers=self.h)
+        self.assertEqual(r.status_code, 201, r.text)
+        return r.json()["id"]
+
+    def test_lists_every_membership_not_just_this_months_sales(self):
+        t, s, cust = self.seed()
+        old = self.plan(cust, name="Winter hours", plan_type="hours", amount=10, price_paid=9000)
+        self.plan(cust, name="Wallet", plan_type="rupees", amount=5000)
+        self.app.state.db.run("UPDATE customer_plans SET created_at = now() - interval '5 months' WHERE id=%s", (old,))
+        month = self.app.state.db.one("SELECT to_char(now(), 'YYYY-MM') AS m")["m"]
+
+        sales = self.c.get(f"/api/reports/insights/plans?month={month}", headers=self.h).json()
+        self.assertEqual([r[1].split(" #")[0] for r in sales["rows"]], ["Wallet"])  # the sales report is by purchase date: unchanged
+        members = self.c.get("/api/reports/insights/memberships", headers=self.h).json()
+        self.assertEqual(sorted(r[1].split(" #")[0] for r in members["rows"]), ["Wallet", "Winter hours"])
+        self.assertEqual(members["columns"][:11], sales["columns"])  # the page's column order is unchanged
+        self.assertEqual(members["columns"][11:], ["Last used", "Sessions used", "Top-ups", "Notes"])
+
+    def test_row_has_usage_topups_and_past_visits(self):
+        t, s, cust = self.seed()
+        pid = self.plan(cust, name="Hours", plan_type="hours", amount=5, price_paid=4000)
+        up = self.post(f"/api/customers/{cust}/plans/{pid}/topup", amount=2, price_paid=1500)
+        self.assertEqual(up.status_code, 201, up.text)
+        self.app.state.db.run("INSERT INTO plan_past_usage(plan_id,spa_id,used_on,amount,note) SELECT %s,spa_id,'2026-01-15',1,'Massage' "
+                              "FROM customer_plans WHERE id=%s", (pid, pid))
+        row = self.c.get("/api/reports/insights/memberships", headers=self.h).json()["rows"][0]
+        cols = dict(zip(self.c.get("/api/reports/insights/memberships", headers=self.h).json()["columns"], row))
+        self.assertEqual((cols["Customer"], cols["Plan"].split(" #")[0], cols["Bought"], cols["Balance"], cols["Price"]), ("Ravi", "Hours", 7, 7, 4000))
+        self.assertEqual((cols["Sessions used"], cols["Top-ups"], cols["Last used"]), (1, 1, "2026-01-15"))
+        self.assertEqual(self.c.get("/api/reports/insights/memberships/xlsx", headers=self.h).status_code, 200)
+        self.assertEqual(self.c.get("/api/reports/insights/memberships/pdf", headers=self.h).status_code, 200)
+
+
 class TestThrottleKeys(unittest.TestCase):
     def test_keys_are_case_insensitive_per_user(self):
         self.assertEqual(throttle.keys_for("Admin ", "1.2.3.4"), throttle.keys_for("admin", "1.2.3.4"))

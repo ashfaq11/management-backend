@@ -4,6 +4,7 @@ import pathlib
 import sys
 import unittest
 import uuid
+from unittest.mock import patch
 
 import psycopg
 
@@ -88,7 +89,8 @@ class TestSchemaOnDatabase(unittest.TestCase):
         with psycopg.connect(DSN) as c:
             self.assertEqual(schema_doc.render(schema_doc.describe(c, a), a), schema_doc.render(schema_doc.describe(c, b), b))
         self.assertEqual(migrate(DSN, b), [], "schema.sql must record the migrations as applied")
-        app = create_app(DSN, b)  # and the API starts fine on a hand-built database
+        with patch.dict(os.environ, {"ADMIN_PASSWORD": "TestAdmin!2345"}):  # an empty database needs a first admin
+            app = create_app(DSN, b)  # and the API starts fine on a hand-built database
         app.state.db.close()
 
 

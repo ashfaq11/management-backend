@@ -22,7 +22,10 @@ def build(ctx) -> APIRouter:
     def insight(kind, month, date_from, date_to, days, u):
         if kind not in insights.KINDS:
             raise HTTPException(404, "Unknown report")
-        lo, hi = period(month, date_from, date_to)
+        if kind == "memberships":  # every membership ever sold: no period needed (a month, if sent, is ignored)
+            lo, hi = dt.date(2000, 1, 1), dt.date.today() + dt.timedelta(days=1)
+        else:
+            lo, hi = period(month, date_from, date_to)
         r = insights.run(db, kind, u["spa"], lo, hi, days, expenses_in)
         if kind == "therapists" and month:
             # attendance and pay for the month, matched by therapist name (names are unique enough per spa)
