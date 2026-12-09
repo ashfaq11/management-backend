@@ -6,6 +6,7 @@ import json
 import logging
 import re
 
+from .netutil import client_ip
 
 log = logging.getLogger("spa.audit")
 SECRET = re.compile(r"pass|token|secret", re.I)
@@ -178,10 +179,7 @@ class AuditMiddleware:
 
 
 def _ip(scope, client):
-    for k, v in scope.get("headers") or []:
-        if k == b"x-forwarded-for":
-            return v.decode(errors="ignore").split(",")[0].strip()
-    return client[0]
+    return client_ip(scope.get("headers") or [], client[0])
 
 
 def _num_eq(a, b):

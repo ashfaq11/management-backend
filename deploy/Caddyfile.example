@@ -1,0 +1,6 @@
+# Caddy in front of the API on your own domain (automatic HTTPS). Replace the host name, then: caddy run --config Caddyfile
+api.yourspa.example {
+	encode gzip
+	reverse_proxy 127.0.0.1:8080
+	header -Server
+}

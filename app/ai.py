@@ -7,10 +7,8 @@ the application. The Gemini key is stored server-side per spa.
 from __future__ import annotations
 
 import datetime as dt
-
 import json
 import os
-import re
 
 import httpx
 from fastapi import HTTPException

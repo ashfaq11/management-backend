@@ -1,18 +1,18 @@
-import re
 import os
-from datetime import datetime
-from zoneinfo import ZoneInfo
+import re
 import threading
 import unittest
 import uuid
+from datetime import datetime
+from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 import psycopg
 from fastapi.testclient import TestClient
 
 from app.main import create_app
-from unittest.mock import patch
 
-DSN = os.environ.get("TEST_PG_DSN")  # e.g. postgresql://spa:spa@localhost:5432/spa (needs CREATE SCHEMA rights)
+DSN = os.environ.get("TEST_PG_DSN")  # e.g. postgresql://management:management@localhost:5432/management (needs CREATE SCHEMA rights)
 
 
 def spa_today() -> str:
@@ -588,7 +588,7 @@ class TestPOS(Base):
         self.assertTrue(any(x["invoice_number"] == invoice["invoice_number"] for x in refreshed_customer["payments"]))
         settlement = self.c.get(f"/api/payments/settlement?received_on={spa_today()}", headers=self.h).json()
         self.assertEqual(settlement["gross"], 3691.0)
-        summary = self.c.get("/api/reports/summary?month=2026-11", headers=self.h).json()
+        summary = self.c.get(f"/api/reports/summary?month={spa_today()[:7]}", headers=self.h).json()  # the sale is made now
         self.assertEqual((summary["retail_sales"], summary["retail_cost"], summary["retail_gross_margin"]),
                          (540.0, 200.0, 340.0))
         self.assertEqual(summary["product_lines"], [{
@@ -878,7 +878,7 @@ class TestCustomerPlans(Base):
         done = self.complete(a, "hours")
         self.assertEqual(done.status_code, 200, done.text)
 
-        r = self.c.get("/api/reports/plans?month=2026-11", headers=self.h)
+        r = self.c.get(f"/api/reports/plans?month={spa_today()[:7]}", headers=self.h)  # plans are created now
         self.assertEqual(r.status_code, 200, r.text)
         data = r.json()
         summary = data["summary"]
@@ -964,9 +964,12 @@ class TestPlanRevenue(Base):
         self.assertTrue(self.c.get(f"/api/reports/summary/pdf?month={day:%Y-%m}", headers=self.h).content.startswith(b"%PDF"))
         x = self.c.get(f"/api/reports/summary/xlsx?month={day:%Y-%m}", headers=self.h)
         self.assertEqual(x.status_code, 200)
-        import io, openpyxl
+        import io
+
+        import openpyxl
         wb = openpyxl.load_workbook(io.BytesIO(x.content))
-        self.assertEqual(wb.sheetnames[:4], ["Summary", "Services done", "By therapist", "Plan sales"])
+        self.assertEqual(wb.sheetnames[:3], ["Summary", "Services done", "By therapist"])
+        self.assertIn("Plan sales", wb.sheetnames)
         self.assertEqual(wb["Plan sales"].max_row, 5)
 
 

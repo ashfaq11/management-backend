@@ -1,0 +1,20 @@
+[tool.ruff]
+line-length = 140
+target-version = "py313"
+extend-exclude = ["docs", "sql"]
+
+[tool.ruff.lint]
+select = ["E9", "F", "I", "B006", "B008"]
+ignore = ["B008"]  # FastAPI's Depends() in argument defaults is the framework's idiom
+
+[tool.ruff.lint.per-file-ignores]
+# Pre-existing findings in older modules; clean up separately (the second receipt_pdf in payroll.py shadows the first).
+"app/payroll.py" = ["F811", "F841"]
+"tests/*" = ["F841"]
+
+[tool.mypy]
+python_version = "3.13"
+ignore_missing_imports = true
+check_untyped_defs = false
+warn_unused_ignores = true
+files = ["app"]

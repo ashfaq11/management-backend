@@ -897,7 +897,6 @@ ALTER TABLE pos_sale_items
   ADD COLUMN cost_price NUMERIC(12,2) NOT NULL DEFAULT 0 CHECK (cost_price >= 0);
 COMMENT ON COLUMN pos_sale_items.cost_price IS 'Unit cost captured at checkout; used to calculate retail cost of goods sold and gross margin.';
 
-
 -- ======== 034_financial_idempotency.sql ========
 -- Request-level idempotency for money-changing operations. The response is committed atomically
 -- with the payment, refund or invoice so retries cannot duplicate a financial mutation.
@@ -1052,9 +1051,97 @@ FOR EACH ROW EXECUTE FUNCTION write_financial_audit();
 COMMENT ON FUNCTION write_financial_audit() IS
 'Writes minimal, append-only audit metadata for financial ledger inserts inside the same database transaction.';
 
+-- ======== 038_login_throttle_and_idle_sessions.sql ========
+-- Brute-force protection for sign-in and an idle timeout for sessions.
+CREATE TABLE login_throttle (
+  throttle_key TEXT PRIMARY KEY CHECK (length(throttle_key) BETWEEN 1 AND 200),
+  failures INTEGER NOT NULL DEFAULT 0 CHECK (failures >= 0),
+  window_started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  locked_until TIMESTAMPTZ
+);
+CREATE INDEX login_throttle_window_idx ON login_throttle (window_started_at);
+COMMENT ON TABLE login_throttle IS 'Failed sign-in counters per username ("u:<name>") and per client address ("ip:<addr>"); a key is locked for a while after too many failures in a window.';
+COMMENT ON COLUMN login_throttle.throttle_key IS 'What is being throttled: u:<lower-case username> or ip:<client address>.';
+COMMENT ON COLUMN login_throttle.failures IS 'Failed attempts counted since window_started_at.';
+COMMENT ON COLUMN login_throttle.window_started_at IS 'Start of the current counting window; the counter restarts once the window has passed.';
+COMMENT ON COLUMN login_throttle.locked_until IS 'While in the future, further sign-in attempts for this key are refused with 429.';
+
+ALTER TABLE sessions ADD COLUMN last_seen_at TIMESTAMPTZ NOT NULL DEFAULT now();
+COMMENT ON COLUMN sessions.last_seen_at IS 'Last request made with this session (updated at most once a minute); a session idle for too long is rejected.';
+
+-- ======== 999_ask_ai.sql ========
+-- One Gemini key per business. The key is never returned by the API.
+CREATE TABLE spa_ai_settings (
+  spa_id BIGINT PRIMARY KEY REFERENCES spas(id) ON DELETE CASCADE,
+  gemini_api_key TEXT NOT NULL CHECK (length(btrim(gemini_api_key)) BETWEEN 1 AND 200),
+  updated_by BIGINT REFERENCES users(id) ON DELETE SET NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- ======== 1000_missing_comments.sql ========
+-- Documentation only: COMMENTs for objects created without them (the schema doc test requires every table and column to have one).
+COMMENT ON TABLE spa_ai_settings IS 'Per-spa Ask AI configuration (the spa''s own Gemini key).';
+COMMENT ON TABLE support_tickets IS 'Support desk tickets raised by spa users and handled by the platform owner.';
+COMMENT ON TABLE support_ticket_messages IS 'Conversation messages on a support ticket.';
+COMMENT ON COLUMN appointments.tax_applied IS 'Whether tax was charged on this appointment when it was booked.';
+COMMENT ON COLUMN appointments.tax_rate IS 'Tax percent applied at booking time (kept even if the spa later changes its rate).';
+COMMENT ON COLUMN appointments.tax_amount IS 'Tax amount charged on top of the price, in rupees.';
+COMMENT ON COLUMN pos_sale_items.id IS 'Surrogate primary key.';
+COMMENT ON COLUMN pos_sale_items.sale_id IS 'The point-of-sale checkout this line belongs to.';
+COMMENT ON COLUMN pos_sale_items.spa_id IS 'Owning spa (tenant).';
+COMMENT ON COLUMN pos_sale_items.appointment_id IS 'Appointment settled by this line, when it is a service line.';
+COMMENT ON COLUMN pos_sale_items.product_id IS 'Retail product sold, when it is a product line.';
+COMMENT ON COLUMN pos_sale_items.package_id IS 'Membership/plan package sold, when it is a package line.';
+COMMENT ON COLUMN pos_sale_items.customer_plan_id IS 'Customer plan created or used by this line.';
+COMMENT ON COLUMN pos_sales.id IS 'Surrogate primary key.';
+COMMENT ON COLUMN pos_sales.spa_id IS 'Owning spa (tenant).';
+COMMENT ON COLUMN pos_sales.customer_id IS 'Customer who paid.';
+COMMENT ON COLUMN pos_sales.appointment_id IS 'Appointment the checkout was opened from, if any.';
+COMMENT ON COLUMN pos_sales.notes IS 'Free-text note on the sale.';
+COMMENT ON COLUMN pos_sales.created_by IS 'User who ran the checkout.';
+COMMENT ON COLUMN pos_sales.created_at IS 'When the checkout was completed.';
+COMMENT ON COLUMN product_stock_movements.id IS 'Surrogate primary key.';
+COMMENT ON COLUMN product_stock_movements.spa_id IS 'Owning spa (tenant).';
+COMMENT ON COLUMN product_stock_movements.product_id IS 'Product whose stock changed.';
+COMMENT ON COLUMN product_stock_movements.movement_type IS 'Why stock changed (for example purchase, sale, adjustment).';
+COMMENT ON COLUMN product_stock_movements.note IS 'Free-text reason for the movement.';
+COMMENT ON COLUMN product_stock_movements.created_by IS 'User who recorded the movement.';
+COMMENT ON COLUMN product_stock_movements.created_at IS 'When the movement was recorded.';
+COMMENT ON COLUMN products.id IS 'Surrogate primary key.';
+COMMENT ON COLUMN products.spa_id IS 'Owning spa (tenant).';
+COMMENT ON COLUMN products.name IS 'Product name shown at checkout.';
+COMMENT ON COLUMN products.category IS 'Free-text grouping used in the catalogue.';
+COMMENT ON COLUMN products.price IS 'Selling price per unit, in rupees.';
+COMMENT ON COLUMN products.cost_price IS 'Purchase cost per unit, in rupees; used for margin reports.';
+COMMENT ON COLUMN products.is_active IS 'False hides the product from checkout without deleting its history.';
+COMMENT ON COLUMN products.created_at IS 'When the product was added.';
+COMMENT ON COLUMN products.updated_at IS 'When the product was last edited.';
+COMMENT ON COLUMN spa_ai_settings.spa_id IS 'Spa these Ask AI settings belong to (one row per spa).';
+COMMENT ON COLUMN spa_ai_settings.gemini_api_key IS 'The spa''s own Gemini API key used for Ask AI answers; never returned by the API.';
+COMMENT ON COLUMN spa_ai_settings.updated_by IS 'User who last changed the setting.';
+COMMENT ON COLUMN spa_ai_settings.updated_at IS 'When the setting was last changed.';
+COMMENT ON COLUMN support_ticket_messages.id IS 'Surrogate primary key.';
+COMMENT ON COLUMN support_ticket_messages.ticket_id IS 'Ticket this message belongs to.';
+COMMENT ON COLUMN support_ticket_messages.sender_id IS 'User who wrote the message.';
+COMMENT ON COLUMN support_ticket_messages.sender_role IS 'Role of the sender when writing (admin, staff or superadmin).';
+COMMENT ON COLUMN support_ticket_messages.message IS 'Message text.';
+COMMENT ON COLUMN support_ticket_messages.created_at IS 'When the message was posted.';
+COMMENT ON COLUMN support_tickets.id IS 'Surrogate primary key.';
+COMMENT ON COLUMN support_tickets.spa_id IS 'Spa that raised the ticket.';
+COMMENT ON COLUMN support_tickets.created_by IS 'User who opened the ticket.';
+COMMENT ON COLUMN support_tickets.subject IS 'Short summary of the problem.';
+COMMENT ON COLUMN support_tickets.category IS 'technical, billing, account, feature_request or other.';
+COMMENT ON COLUMN support_tickets.priority IS 'low, normal, high or urgent.';
+COMMENT ON COLUMN support_tickets.status IS 'open, in_progress, waiting_on_user, resolved or closed.';
+COMMENT ON COLUMN support_tickets.assigned_to IS 'Superadmin handling the ticket.';
+COMMENT ON COLUMN support_tickets.resolution IS 'Resolution summary written when the ticket is resolved.';
+COMMENT ON COLUMN support_tickets.created_at IS 'When the ticket was opened.';
+COMMENT ON COLUMN support_tickets.updated_at IS 'When the ticket last changed.';
+COMMENT ON COLUMN support_tickets.resolved_at IS 'When the ticket was resolved; empty while it is open.';
+
 -- ======== migration bookkeeping (same table app/migrate.py uses) ========
 CREATE TABLE IF NOT EXISTS schema_migrations(
-  version TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now());
+  version TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now(), checksum TEXT);
 INSERT INTO schema_migrations(version) VALUES
   ('001_init.sql'),
   ('002_comments.sql'),
@@ -1092,5 +1179,8 @@ INSERT INTO schema_migrations(version) VALUES
   ('034_financial_idempotency.sql'),
   ('034_support_tickets.sql'),
   ('036_appointment_tax.sql'),
-  ('037_financial_audit_triggers.sql')
+  ('037_financial_audit_triggers.sql'),
+  ('038_login_throttle_and_idle_sessions.sql'),
+  ('999_ask_ai.sql'),
+  ('1000_missing_comments.sql')
 ON CONFLICT DO NOTHING;

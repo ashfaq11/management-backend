@@ -42,13 +42,17 @@ docker rm -f spa-api 2>/dev/null || true
 docker run -d --name spa-api --network spa --restart unless-stopped --env-file /opt/spa/env \
   -p 127.0.0.1:8080:8080 spa-api
 
-# HTTPS: <public-ip>.sslip.io resolves to the IP and Caddy gets a free Let's Encrypt cert for it.
+# HTTPS: set API_DOMAIN (e.g. api.example.com, an A record pointing at this box) for a real domain; without it
+# <public-ip>.sslip.io resolves to the IP and Caddy gets a free Let's Encrypt cert for it (fine for a trial).
 TOKEN=$(curl -sX PUT http://169.254.169.254/latest/api/token -H 'X-aws-ec2-metadata-token-ttl-seconds: 60')
 IP=$(curl -s -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/public-ipv4)
 mkdir -p /opt/spa/caddy
 cat > /opt/spa/caddy/Caddyfile <<EOF
-${IP}.sslip.io {
+${API_DOMAIN:-${IP}.sslip.io} {
+  encode gzip
+  # the API trusts exactly one proxy hop (SPA_TRUSTED_PROXIES=1) and reads the client address Caddy appends
   reverse_proxy 127.0.0.1:8080
+  header -Server
 }
 EOF
 docker rm -f spa-caddy 2>/dev/null || true
@@ -57,4 +61,4 @@ docker run -d --name spa-caddy --restart unless-stopped --network host \
 
 # nightly backup at 02:30
 echo "30 2 * * * root /opt/spa/src/deploy/aws/backup.sh >> /var/log/spa-backup.log 2>&1" > /etc/cron.d/spa-backup
-echo "API: https://${IP}.sslip.io/api/health" > /opt/spa/URL
+echo "API: https://${API_DOMAIN:-${IP}.sslip.io}/api/health" > /opt/spa/URL

@@ -22,6 +22,22 @@ REPORTS = {
                   CASE WHEN p.paid_at IS NULL THEN 'Pending' ELSE COALESCE(p.payment_method,'paid') END, p.expires_on, c.phone, p.created_at::date
            FROM customer_plans p JOIN customers c ON c.id=p.customer_id
            WHERE p.spa_id=%(spa)s AND p.created_at >= %(lo)s AND p.created_at < %(hi)s ORDER BY p.balance DESC, c.name"""),
+    # Every membership the spa has ever sold, whatever the period: the Customer Memberships page. (The "plans" report
+    # above is *sales in a period*, so a plan bought last month, or a past membership entered with an old date, is not in it.)
+    "memberships": ("Customer memberships",
+        ["Customer", "Plan", "Type", "Bought", "Used", "Balance", "Price", "Payment", "Expires", "Phone", "Purchased",
+         "Last used", "Sessions used", "Top-ups", "Notes"],
+        """SELECT c.name, p.name, p.plan_type, p.purchased_amount, p.purchased_amount-p.balance, p.balance, COALESCE(p.price_paid,0),
+                  CASE WHEN p.paid_at IS NULL THEN 'Pending' ELSE COALESCE(p.payment_method,'paid') END, p.expires_on, c.phone,
+                  p.created_at::date,
+                  GREATEST((SELECT max(r.created_at)::date FROM plan_redemptions r WHERE r.plan_id=p.id AND r.reversed_at IS NULL),
+                           (SELECT max(x.used_on) FROM plan_past_usage x WHERE x.plan_id=p.id)),
+                  (SELECT count(*) FROM plan_redemptions r WHERE r.plan_id=p.id AND r.reversed_at IS NULL)
+                    + (SELECT count(*) FROM plan_past_usage x WHERE x.plan_id=p.id),
+                  (SELECT count(*) FROM plan_topups x WHERE x.plan_id=p.id),
+                  COALESCE(p.notes,'')
+           FROM customer_plans p JOIN customers c ON c.id=p.customer_id
+           WHERE p.spa_id=%(spa)s ORDER BY lower(c.name), p.created_at DESC, p.id DESC"""),
     "services": ("Services", ["Service", "Done", "Revenue", "Avg price", "Hours", "Cancelled", "No-shows"],
         f"""SELECT s.name, COUNT(*) FILTER (WHERE a.status='completed'), COALESCE(SUM(a.price) FILTER (WHERE a.status='completed'),0),
                    ROUND(COALESCE(AVG(a.price) FILTER (WHERE a.status='completed'),0),2),
@@ -50,7 +66,7 @@ REPORTS = {
               AND NOT EXISTS (SELECT 1 FROM appointments b WHERE b.customer_id=c.id AND b.status='booked' AND b.start_at >= now())
            ORDER BY 6 DESC LIMIT 500"""),
     "repeat": ("Repeat customers", ["Customer", "Phone", "Visits in period", "Spent in period", "Lifetime visits", "Lifetime spent", "First visit", "Last visit", "Avg gap (days)", "Type"],
-        f"""WITH v AS (SELECT a.customer_id, a.start_at::date d, a.price FROM appointments a
+        """WITH v AS (SELECT a.customer_id, a.start_at::date d, a.price FROM appointments a
                        WHERE a.spa_id=%(spa)s AND a.status='completed'),
                 period_activity AS (
                   SELECT customer_id,COUNT(*) AS period_visits,SUM(price) AS period_spent
@@ -165,5 +181,5 @@ def run(db, kind: str, spa: int, lo: dt.date, hi: dt.date, days: int, expenses_i
     return {"title": title, "columns": cols, "rows": rows}
 
 
-KINDS = ["therapists", "plans", "services", "customers", "payments", "expenses", "lapsed", "repeat", "busy", "utilisation",
+KINDS = ["therapists", "plans", "memberships", "services", "customers", "payments", "expenses", "lapsed", "repeat", "busy", "utilisation",
          "cancellations", "expiring", "dues"]
