@@ -79,14 +79,15 @@ def _branded_receipt_pdf(*, business: str, title: str, number: str, issued: str,
     """One consistent, branded A5 document system for every customer-facing receipt/invoice."""
     import base64
     import re
+    from io import BytesIO
     from xml.sax.saxutils import escape
+
     from reportlab.lib import colors
     from reportlab.lib.enums import TA_RIGHT
     from reportlab.lib.pagesizes import A5
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.lib.utils import ImageReader
     from reportlab.platypus import Image, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
-    from io import BytesIO
 
     fonts()
     ink, muted = colors.HexColor("#17212b"), colors.HexColor("#667085")
@@ -314,6 +315,7 @@ def fonts():
     if _FONTS:
         return
     import os
+
     from reportlab.lib.fonts import addMapping
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.ttfonts import TTFont
@@ -623,12 +625,13 @@ def receipt_pdf(p: dict, refunds: list, business: str) -> bytes:
     """Minimal editorial-style spa receipt inspired by a clean digital invoice layout."""
     import base64
     import re
+    from xml.sax.saxutils import escape as e
+
     from reportlab.lib import colors
-    from reportlab.lib.enums import TA_LEFT, TA_RIGHT
+    from reportlab.lib.enums import TA_RIGHT
     from reportlab.lib.pagesizes import A5
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.platypus import Image, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
-    from xml.sax.saxutils import escape as e
 
     fonts()
     INK = colors.HexColor("#171717")
@@ -646,6 +649,12 @@ def receipt_pdf(p: dict, refunds: list, business: str) -> bytes:
     base_paid = gross - tax_paid
     refunded = sum(float(r["amount"]) for r in refunds)
     net = gross - refunded
+    visit_discount = float(p.get("discount") or 0)  # given at booking; the visit's price is already net of it
+    discount_note = ""
+    if visit_discount:
+        pct = f" ({float(p['discount_value']):g}%)" if p.get("discount_type") == "percent" and p.get("discount_value") else ""
+        discount_note = (f"<br/><font color='#777777' size='6.5'>List price ₹{service_base + visit_discount:,.2f} − "
+                         f"discount ₹{visit_discount:,.2f}{pct}</font>")
     W = 354
 
     def style(name, **kw):
@@ -670,8 +679,9 @@ def receipt_pdf(p: dict, refunds: list, business: str) -> bytes:
         if match:
             try:
                 raw = base64.b64decode(match.group(1), validate=True)
-                from reportlab.lib.utils import ImageReader
                 from io import BytesIO
+
+                from reportlab.lib.utils import ImageReader
                 reader = ImageReader(BytesIO(raw))
                 iw, ih = reader.getSize()
                 scale = min(64 / max(iw, 1), 48 / max(ih, 1))
@@ -715,7 +725,7 @@ def receipt_pdf(p: dict, refunds: list, business: str) -> bytes:
              Paragraph("RATE", style("th4", fontName="Inter-Bold", fontSize=6.5, alignment=TA_RIGHT, textColor=colors.white)),
              Paragraph("TAX", style("th5", fontName="Inter-Bold", fontSize=6.5, alignment=TA_RIGHT, textColor=colors.white)),
              Paragraph("AMOUNT", style("th6", fontName="Inter-Bold", fontSize=6.5, alignment=TA_RIGHT, textColor=colors.white))],
-            [Paragraph("1", body), Paragraph(f"<b>{e(p.get('service') or 'Service')}</b><br/><font color='#777777' size='6.5'>Payment received · {appt:%d %b %Y}</font>", body),
+            [Paragraph("1", body), Paragraph(f"<b>{e(p.get('service') or 'Service')}</b><br/><font color='#777777' size='6.5'>Payment received · {appt:%d %b %Y}</font>{discount_note}", body),
              Paragraph("1", right), Paragraph(money(base_paid), right), Paragraph(money(tax_paid) if p.get("tax_applied") else "—", right), Paragraph(money(gross), right)]]
     for idx, refund in enumerate(refunds, 2):
         desc = "Refund" + (f" · {e(refund.get('reason') or '')}" if refund.get("reason") else "")
@@ -731,9 +741,11 @@ def receipt_pdf(p: dict, refunds: list, business: str) -> bytes:
     ]))
     story += [table, Spacer(1, 8)]
 
-    totals = [
-        ["Subtotal", money(base_paid)],
-    ]
+    totals = []
+    if visit_discount:
+        totals += [["Service list price", money(service_base + visit_discount)],
+                   [f"Discount{pct}", "− " + money(visit_discount)]]
+    totals.append(["Paid towards service" if visit_discount else "Subtotal", money(base_paid)])
     if p.get("tax_applied") and tax_paid:
         totals.append([f"Tax ({float(p.get('tax_rate') or 0):g}%)", money(tax_paid)])
     if refunded:

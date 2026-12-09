@@ -183,7 +183,7 @@ def build(ctx) -> APIRouter:
         if source["pos_sale_id"]:
             return pos_invoice_response(source["pos_sale_id"], u)
         p = db.one("""SELECT p.*, c.name AS customer, c.phone, a.start_at, a.duration_min, a.price AS service_price,
-                             a.tax_applied, a.tax_rate, a.tax_amount, s.name AS service,
+                             a.discount, a.discount_type, a.discount_value, a.tax_applied, a.tax_rate, a.tax_amount, s.name AS service,
                              t.name AS therapist, sp.name AS spa_name, sp.logo_data_url, sp.address AS spa_address,
                              sp.gstin, sp.contact_phone AS spa_contact_phone, sp.contact_email AS spa_contact_email
                       FROM payments p JOIN customers c ON c.id=p.customer_id

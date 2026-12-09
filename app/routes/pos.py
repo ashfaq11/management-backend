@@ -22,6 +22,7 @@ def build(ctx) -> APIRouter:
         if not db.one("SELECT 1 FROM customers WHERE id=%s AND spa_id=%s", (customer_id, u["spa"])):
             raise HTTPException(404, "Customer not found")
         return db.all("""SELECT a.id,a.customer_id,a.start_at,a.status,a.price,a.duration_min,
+                                a.discount,a.discount_type,a.discount_value,
                                 a.tax_applied,a.tax_rate,a.tax_amount,
                                 s.name AS service,t.name AS therapist,
                                 GREATEST(a.price+COALESCE(a.tax_amount,0)-COALESCE(pay.paid_amount,0)-COALESCE(red.covered,0),0) AS balance_due

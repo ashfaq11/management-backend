@@ -105,7 +105,7 @@ def build(ctx) -> APIRouter:
         by_status = db.all(f"""SELECT a.status, COUNT(*) AS count, COALESCE(SUM(a.price),0) AS amount
                                FROM appointments a WHERE a.start_at >= %s AND a.start_at < %s{who}
                                GROUP BY a.status ORDER BY a.status""", args)
-        lines = db.all(f"""SELECT a.id, a.start_at, a.duration_min, a.price, c.name AS customer, s.name AS service,
+        lines = db.all(f"""SELECT a.id, a.start_at, a.duration_min, a.price, a.discount, c.name AS customer, s.name AS service,
                                   t.id AS therapist_id, t.name AS therapist,
                                   COALESCE((SELECT string_agg(DISTINCT p.method, ',') FROM payments p WHERE p.appointment_id=a.id),
                                            CASE WHEN EXISTS (SELECT 1 FROM plan_redemptions r WHERE r.appointment_id=a.id
@@ -281,7 +281,7 @@ def build(ctx) -> APIRouter:
                 "payroll": None if pay is None else float(pay),
                 "expenses": float(exp_total), "expense_lines": exp_rows, "by_method": by_method,
                 "profit": None if pay is None else (float(rev) - float(paid_by_plan) + float(plan_sales) + float(pos_totals["retail_sales"]) + float(pos_totals["tips"]) - float(pos_totals["retail_cost"]) - float(pay) - float(exp_total)),
-                "services_count": len(lines), "minutes": sum(r["duration_min"] for r in lines), "new_customers": new_c, "by_status": by_status,
+                "services_count": len(lines), "discount_total": round(sum(r["discount"] for r in lines), 2), "minutes": sum(r["duration_min"] for r in lines), "new_customers": new_c, "by_status": by_status,
                 "by_service": sorted((out(v) for v in by_service.values()), key=lambda x: -x["revenue"]),
                 "by_therapist": therapists, "lines": lines}
 
