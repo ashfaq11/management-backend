@@ -50,7 +50,7 @@ REPORTS = {
               AND NOT EXISTS (SELECT 1 FROM appointments b WHERE b.customer_id=c.id AND b.status='booked' AND b.start_at >= now())
            ORDER BY 6 DESC LIMIT 500"""),
     "repeat": ("Repeat customers", ["Customer", "Phone", "Visits in period", "Spent in period", "Lifetime visits", "Lifetime spent", "First visit", "Last visit", "Avg gap (days)", "Type"],
-        f"""WITH v AS (SELECT a.customer_id, a.start_at::date d, a.price FROM appointments a
+        """WITH v AS (SELECT a.customer_id, a.start_at::date d, a.price FROM appointments a
                        WHERE a.spa_id=%(spa)s AND a.status='completed'),
                 period_activity AS (
                   SELECT customer_id,COUNT(*) AS period_visits,SUM(price) AS period_spent

@@ -26,23 +26,9 @@ erDiagram
   spas ||--o{ payment_refunds : has
   appointments ||--o{ payments : has
   customers ||--o{ payments : has
+  pos_sales ||--o{ payments : has
   users ||--o{ payments : has
   spas ||--o{ payments : has
-  appointments ||--o{ pos_sale_items : has
-  appointments ||--o{ pos_sales : has
-  customers ||--o{ pos_sales : has
-  customer_plans ||--o{ pos_sale_items : has
-  plan_packages ||--o{ pos_sale_items : has
-  pos_sales ||--o{ payments : has
-  pos_sales ||--o{ pos_sale_items : has
-  products ||--o{ pos_sale_items : has
-  products ||--o{ product_stock_movements : has
-  spas ||--o{ pos_sale_items : has
-  spas ||--o{ pos_sales : has
-  spas ||--o{ product_stock_movements : has
-  spas ||--o{ products : has
-  users ||--o{ pos_sales : has
-  users ||--o{ product_stock_movements : has
   spas ||--o{ plan_packages : has
   customer_plans ||--o{ plan_past_usage : has
   spas ||--o{ plan_past_usage : has
@@ -52,10 +38,31 @@ erDiagram
   users ||--o{ plan_topups : has
   customer_plans ||--o{ plan_topups : has
   spas ||--o{ plan_topups : has
+  appointments ||--o{ pos_sale_items : has
+  customer_plans ||--o{ pos_sale_items : has
+  plan_packages ||--o{ pos_sale_items : has
+  products ||--o{ pos_sale_items : has
+  pos_sales ||--o{ pos_sale_items : has
+  spas ||--o{ pos_sale_items : has
+  appointments ||--o{ pos_sales : has
+  users ||--o{ pos_sales : has
+  customers ||--o{ pos_sales : has
+  spas ||--o{ pos_sales : has
+  users ||--o{ product_stock_movements : has
+  products ||--o{ product_stock_movements : has
+  spas ||--o{ product_stock_movements : has
+  spas ||--o{ products : has
   spas ||--o{ recurring_expenses : has
   spas ||--o{ services : has
   users ||--o{ sessions : has
   spas ||--o{ shifts : has
+  spas ||--o{ spa_ai_settings : has
+  users ||--o{ spa_ai_settings : has
+  users ||--o{ support_ticket_messages : has
+  support_tickets ||--o{ support_ticket_messages : has
+  users ||--o{ support_tickets : has
+  users ||--o{ support_tickets : has
+  spas ||--o{ support_tickets : has
   users ||--o{ therapist_absences : has
   spas ||--o{ therapist_absences : has
   therapists ||--o{ therapist_absences : has
@@ -81,22 +88,26 @@ erDiagram
 | [`customer_plans`](#customer_plans) | Prepaid package owned by one customer in one spa. A balance is measured in hours or INR. |
 | [`customers`](#customers) | Spa clients, created by onboarding or by hand. |
 | [`expenses`](#expenses) | One-off spa costs on a given date. |
+| [`login_throttle`](#login_throttle) | Failed sign-in counters per username ("u:<name>") and per client address ("ip:<addr>"); a key is locked for a while after too many failures in a window. |
 | [`payment_refunds`](#payment_refunds) | Immutable partial or full refunds against recorded appointment payments. |
-| [`payments`](#payments) | Amounts collected from customers against appointments or POS invoices; multiple partial payments are allowed. |
+| [`payments`](#payments) | Amounts collected from customers against appointments; multiple partial payments are allowed. |
 | [`plan_packages`](#plan_packages) | Plans a spa sells at a fixed price; staff assign them to customers. |
 | [`plan_past_usage`](#plan_past_usage) | Sessions taken on a membership before it was entered in the app (no appointment row). |
 | [`plan_redemptions`](#plan_redemptions) | Auditable deductions from prepaid customer plans for completed appointments; reversal restores the balance. |
 | [`plan_topups`](#plan_topups) | Amounts added to an existing prepaid plan after it was sold. |
-| [`pos_sale_items`](#pos_sale_items) | Immutable line snapshots for services, retail products and membership packages on a POS invoice. |
-| [`pos_sales`](#pos_sales) | POS invoices combining appointment balances, retail products and membership sales. |
+| [`platform_settings`](#platform_settings) | One row of settings for the whole platform, edited by the superadmin. |
+| [`pos_sale_items`](#pos_sale_items) | Immutable line snapshots for services, products and membership packages on a POS invoice. |
+| [`pos_sales`](#pos_sales) | Immutable POS invoices combining appointment balances, retail products and membership sales. |
 | [`product_stock_movements`](#product_stock_movements) | Append-only stock ledger for opening quantities, sales and manual adjustments. |
 | [`products`](#products) | Retail products sold through POS; stock is tracked in the spa-specific stock quantity. |
-| [`platform_settings`](#platform_settings) | One row of settings for the whole platform, edited by the superadmin. |
 | [`recurring_expenses`](#recurring_expenses) | A cost charged every month on a fixed day (rent, electricity, internet...), counted in each month it is active. |
 | [`services`](#services) | Price list of treatments. Editing a price affects future bookings only. |
 | [`sessions`](#sessions) | Login sessions as opaque bearer tokens. Only the SHA-256 fingerprint of a token is stored, so a database leak cannot be replayed. |
 | [`shifts`](#shifts) | Reusable daily work-time window for a spa. |
+| [`spa_ai_settings`](#spa_ai_settings) | Per-spa Ask AI configuration (the spa's own Gemini key). |
 | [`spas`](#spas) | Each spa (business) using the system. Its admins and staff see only its data; a superadmin sees every spa. |
+| [`support_ticket_messages`](#support_ticket_messages) | Conversation messages on a support ticket. |
+| [`support_tickets`](#support_tickets) | Support desk tickets raised by spa users and handled by the platform owner. |
 | [`therapist_absences`](#therapist_absences) | Days a therapist was away; attendance counts scheduled shift days minus these. |
 | [`therapist_bonuses`](#therapist_bonuses) | Extra incentives for a therapist on a date, added to that month's payslip on top of the percentage incentive. |
 | [`therapist_deductions`](#therapist_deductions) | Amounts taken off a therapist's salary in the month of on_date. |
@@ -122,8 +133,8 @@ Seven-day idempotency cache for financial API mutations; response and financial 
 
 **Constraints**
 
-- Check `api_idempotency_keys_endpoint_check`: `CHECK ((length(endpoint) >= 1) AND (length(endpoint) <= 160))`
-- Check `api_idempotency_keys_idempotency_key_check`: `CHECK ((length(idempotency_key) >= 1) AND (length(idempotency_key) <= 128))`
+- Check `api_idempotency_keys_endpoint_check`: `CHECK (((length(endpoint) >= 1) AND (length(endpoint) <= 160)))`
+- Check `api_idempotency_keys_idempotency_key_check`: `CHECK (((length(idempotency_key) >= 1) AND (length(idempotency_key) <= 128)))`
 - Foreign key `api_idempotency_keys_spa_id_fkey`: `FOREIGN KEY (spa_id) REFERENCES spas(id)`
 - Foreign key `api_idempotency_keys_user_id_fkey`: `FOREIGN KEY (user_id) REFERENCES users(id)`
 - Primary key `api_idempotency_keys_pkey`: `PRIMARY KEY (id)`
@@ -156,6 +167,9 @@ One booking of one customer with one therapist for one service. Completed appoin
 | `discount` | numeric(12,2) | no | `0` | Rupees taken off the list price; price is already net of it. |
 | `discount_type` | text | yes |  | How the discount was given: amount (Rs) or percent; NULL = none. |
 | `discount_value` | numeric(12,2) | yes |  | The rupees or the percentage entered. |
+| `tax_applied` | boolean | no | `false` | Whether tax was charged on this appointment when it was booked. |
+| `tax_rate` | numeric(5,2) | no | `0` | Tax percent applied at booking time (kept even if the spa later changes its rate). |
+| `tax_amount` | numeric(12,2) | no | `0` | Tax amount charged on top of the price, in rupees. |
 
 **Constraints**
 
@@ -165,6 +179,9 @@ One booking of one customer with one therapist for one service. Completed appoin
 - Check `appointments_duration_min_check`: `CHECK ((duration_min > 0))`
 - Check `appointments_price_check`: `CHECK ((price >= (0)::numeric))`
 - Check `appointments_status_check`: `CHECK ((status = ANY (ARRAY['booked'::text, 'completed'::text, 'cancelled'::text, 'no_show'::text])))`
+- Check `appointments_tax_amount_check`: `CHECK ((tax_amount >= (0)::numeric))`
+- Check `appointments_tax_consistency`: `CHECK (((tax_applied AND (tax_amount = round((((price)::numeric * tax_rate) / (100)::numeric), 2))) OR ((NOT tax_applied) AND (tax_rate = (0)::numeric) AND (tax_amount = (0)::numeric))))`
+- Check `appointments_tax_rate_check`: `CHECK (((tax_rate >= (0)::numeric) AND (tax_rate <= (28)::numeric)))`
 - Foreign key `appointments_customer_id_fkey`: `FOREIGN KEY (customer_id) REFERENCES customers(id)`
 - Foreign key `appointments_service_id_fkey`: `FOREIGN KEY (service_id) REFERENCES services(id)`
 - Foreign key `appointments_spa_id_fkey`: `FOREIGN KEY (spa_id) REFERENCES spas(id)`
@@ -310,6 +327,27 @@ One-off spa costs on a given date.
 
 - `expenses_spa_date_idx`: `CREATE INDEX expenses_spa_date_idx ON expenses USING btree (spa_id, on_date)`
 
+## login_throttle
+
+Failed sign-in counters per username ("u:<name>") and per client address ("ip:<addr>"); a key is locked for a while after too many failures in a window.
+
+| Column | Type | Null | Default | Description |
+|---|---|---|---|---|
+| `throttle_key` | text | no |  | What is being throttled: u:<lower-case username> or ip:<client address>. |
+| `failures` | integer | no | `0` | Failed attempts counted since window_started_at. |
+| `window_started_at` | timestamp with time zone | no | `now()` | Start of the current counting window; the counter restarts once the window has passed. |
+| `locked_until` | timestamp with time zone | yes |  | While in the future, further sign-in attempts for this key are refused with 429. |
+
+**Constraints**
+
+- Check `login_throttle_failures_check`: `CHECK ((failures >= 0))`
+- Check `login_throttle_throttle_key_check`: `CHECK (((length(throttle_key) >= 1) AND (length(throttle_key) <= 200)))`
+- Primary key `login_throttle_pkey`: `PRIMARY KEY (throttle_key)`
+
+**Indexes**
+
+- `login_throttle_window_idx`: `CREATE INDEX login_throttle_window_idx ON login_throttle USING btree (window_started_at)`
+
 ## payment_refunds
 
 Immutable partial or full refunds against recorded appointment payments.
@@ -344,8 +382,7 @@ Amounts collected from customers against appointments; multiple partial payments
 |---|---|---|---|---|
 | `id` | bigint | no | identity | Identity and receipt number source. |
 | `spa_id` | bigint | no |  | Owning spa for tenant isolation. |
-| `appointment_id` | bigint | yes |  | Appointment this payment settles; NULL for the invoice-only portion of a POS tender. |
-| `pos_sale_id` | bigint | yes |  | POS invoice whose tender this payment records; appointment_id is populated only for the service-balance allocation. |
+| `appointment_id` | bigint | yes |  | Appointment this payment settles. |
 | `customer_id` | bigint | no |  | Customer from whom payment was received. |
 | `amount` | numeric(12,2) | no |  | Gross amount received in INR. |
 | `method` | text | no |  | Collection method: cash, UPI, card, bank transfer, or other. |
@@ -354,23 +391,23 @@ Amounts collected from customers against appointments; multiple partial payments
 | `received_by` | bigint | yes |  | Login that recorded the payment. |
 | `received_at` | timestamp with time zone | no | `now()` | Local settlement timestamp for daily collection reports. |
 | `created_at` | timestamp with time zone | no | `now()` | When the payment record was created. |
+| `pos_sale_id` | bigint | yes |  | POS invoice whose tender this payment records; appointment_id is populated only for the service-balance allocation. |
 
 **Constraints**
 
 - Check `payments_amount_check`: `CHECK ((amount > (0)::numeric))`
 - Check `payments_method_check`: `CHECK ((method = ANY (ARRAY['cash'::text, 'upi'::text, 'card'::text, 'bank_transfer'::text, 'other'::text])))`
+- Check `payments_source_check`: `CHECK (((appointment_id IS NOT NULL) OR (pos_sale_id IS NOT NULL)))`
 - Foreign key `payments_appointment_id_fkey`: `FOREIGN KEY (appointment_id) REFERENCES appointments(id)`
 - Foreign key `payments_customer_id_fkey`: `FOREIGN KEY (customer_id) REFERENCES customers(id)`
-- Foreign key `payments_received_by_fkey`: `FOREIGN KEY (received_by) REFERENCES users(id)`
 - Foreign key `payments_pos_sale_id_fkey`: `FOREIGN KEY (pos_sale_id) REFERENCES pos_sales(id)`
+- Foreign key `payments_received_by_fkey`: `FOREIGN KEY (received_by) REFERENCES users(id)`
 - Foreign key `payments_spa_id_fkey`: `FOREIGN KEY (spa_id) REFERENCES spas(id)`
-- Check `payments_source_check`: `CHECK (((appointment_id IS NOT NULL) OR (pos_sale_id IS NOT NULL)))`
 - Primary key `payments_pkey`: `PRIMARY KEY (id)`
 
 **Indexes**
 
 - `payments_appointment_idx`: `CREATE INDEX payments_appointment_idx ON payments USING btree (spa_id, appointment_id, received_at)`
-- `payments_pos_sale_idx`: `CREATE INDEX payments_pos_sale_idx ON payments USING btree (spa_id, pos_sale_id, received_at)`
 - `payments_pos_sale_idx`: `CREATE INDEX payments_pos_sale_idx ON payments USING btree (spa_id, pos_sale_id, received_at)`
 - `payments_spa_received_idx`: `CREATE INDEX payments_spa_received_idx ON payments USING btree (spa_id, received_at DESC)`
 
@@ -521,31 +558,31 @@ Immutable line snapshots for services, products and membership packages on a POS
 
 | Column | Type | Null | Default | Description |
 |---|---|---|---|---|
-| `id` | bigint | no | identity | Identity. |
-| `sale_id` | bigint | no |  | POS invoice. |
-| `spa_id` | bigint | no |  | Owning spa. |
+| `id` | bigint | no | identity | Surrogate primary key. |
+| `sale_id` | bigint | no |  | The point-of-sale checkout this line belongs to. |
+| `spa_id` | bigint | no |  | Owning spa (tenant). |
 | `item_type` | text | no |  | Appointment service, retail product, or membership package. |
-| `description` | text | no |  | Item name captured at checkout so catalogue changes do not alter past invoices. |
-| `appointment_id` | bigint | yes |  | Appointment represented by this service line. |
-| `product_id` | bigint | yes |  | Retail product sold on this line. |
-| `package_id` | bigint | yes |  | Membership package assigned on this line. |
-| `customer_plan_id` | bigint | yes |  | Customer membership created by this line. |
-| `quantity` | numeric(12,3) | no |  | Quantity sold; fractional product quantities are supported. |
+| `description` | text | no |  | Item name captured at checkout so the invoice does not change when catalogue names change. |
+| `appointment_id` | bigint | yes |  | Appointment settled by this line, when it is a service line. |
+| `product_id` | bigint | yes |  | Retail product sold, when it is a product line. |
+| `package_id` | bigint | yes |  | Membership/plan package sold, when it is a package line. |
+| `customer_plan_id` | bigint | yes |  | Customer plan created or used by this line. |
+| `quantity` | numeric(12,3) | no |  | Quantity sold; fractional quantities are supported for retail products. |
 | `unit_price` | numeric(12,2) | no |  | Unit price captured at checkout in INR. |
-| `cost_price` | numeric(12,2) | no | `0` | Unit cost captured at checkout; used to calculate retail cost of goods sold and gross margin. |
 | `discount_amount` | numeric(12,2) | no | `0` | Invoice discount allocated to this line. |
 | `tax_amount` | numeric(12,2) | no | `0` | Tax allocated to this line. |
 | `line_total` | numeric(12,2) | no |  | Line value after discount and including allocated tax. |
+| `cost_price` | numeric(12,2) | no | `0` | Unit cost captured at checkout; used to calculate retail cost of goods sold and gross margin. |
 
 **Constraints**
 
+- Check `pos_sale_items_cost_price_check`: `CHECK ((cost_price >= (0)::numeric))`
 - Check `pos_sale_items_discount_amount_check`: `CHECK ((discount_amount >= (0)::numeric))`
-- Check `pos_sale_items_item_type_check`: `CHECK ((item_type = ANY (ARRAY['appointment'::text, 'product'::text, 'membership'::text])) )`
+- Check `pos_sale_items_item_type_check`: `CHECK ((item_type = ANY (ARRAY['appointment'::text, 'product'::text, 'membership'::text])))`
 - Check `pos_sale_items_line_total_check`: `CHECK ((line_total >= (0)::numeric))`
 - Check `pos_sale_items_quantity_check`: `CHECK ((quantity > (0)::numeric))`
 - Check `pos_sale_items_tax_amount_check`: `CHECK ((tax_amount >= (0)::numeric))`
 - Check `pos_sale_items_unit_price_check`: `CHECK ((unit_price >= (0)::numeric))`
-- Check `pos_sale_items_cost_price_check`: `CHECK ((cost_price >= (0)::numeric))`
 - Foreign key `pos_sale_items_appointment_id_fkey`: `FOREIGN KEY (appointment_id) REFERENCES appointments(id)`
 - Foreign key `pos_sale_items_customer_plan_id_fkey`: `FOREIGN KEY (customer_plan_id) REFERENCES customer_plans(id)`
 - Foreign key `pos_sale_items_package_id_fkey`: `FOREIGN KEY (package_id) REFERENCES plan_packages(id)`
@@ -560,28 +597,28 @@ Immutable line snapshots for services, products and membership packages on a POS
 
 ## pos_sales
 
-POS invoices combining appointment balances, retail products and membership sales.
+Immutable POS invoices combining appointment balances, retail products and membership sales.
 
 | Column | Type | Null | Default | Description |
 |---|---|---|---|---|
-| `id` | bigint | no | identity | Identity. |
-| `spa_id` | bigint | no |  | Owning spa. |
+| `id` | bigint | no | identity | Surrogate primary key. |
+| `spa_id` | bigint | no |  | Owning spa (tenant). |
 | `invoice_number` | text | yes |  | Human-readable invoice number, assigned from the sale identity. |
-| `customer_id` | bigint | yes |  | Customer; NULL is stored only for pre-migration records. New walk-in sales use a walk-in customer profile. |
-| `appointment_id` | bigint | yes |  | Optional appointment checked out on this invoice; one POS invoice per appointment. |
+| `customer_id` | bigint | yes |  | Customer who paid. |
+| `appointment_id` | bigint | yes |  | Appointment the checkout was opened from, if any. |
 | `subtotal` | numeric(12,2) | no |  | Line-item value before invoice discount and tax. |
 | `discount` | numeric(12,2) | no | `0` | Invoice discount allocated across the invoice lines. |
 | `tax_rate` | numeric(5,2) | no | `0` | Tax percentage applied to the discounted subtotal; configured by the cashier. |
 | `tax_amount` | numeric(12,2) | no | `0` | Tax collected on the discounted subtotal. |
 | `tip_amount` | numeric(12,2) | no | `0` | Optional gratuity collected for the team. |
 | `total` | numeric(12,2) | no |  | Final invoice total including tax and tip. |
-| `notes` | text | yes |  | Optional cashier note. |
-| `created_by` | bigint | yes |  | Login that created the invoice. |
-| `created_at` | timestamp with time zone | no | `now()` | When the invoice was created. |
+| `notes` | text | yes |  | Free-text note on the sale. |
+| `created_by` | bigint | yes |  | User who ran the checkout. |
+| `created_at` | timestamp with time zone | no | `now()` | When the checkout was completed. |
 
 **Constraints**
 
-- Check `pos_sales_discount_check`: `CHECK (((discount >= (0)::numeric) AND (discount <= subtotal)) )`
+- Check `pos_sales_check`: `CHECK (((discount >= (0)::numeric) AND (discount <= subtotal)))`
 - Check `pos_sales_subtotal_check`: `CHECK ((subtotal >= (0)::numeric))`
 - Check `pos_sales_tax_amount_check`: `CHECK ((tax_amount >= (0)::numeric))`
 - Check `pos_sales_tax_rate_check`: `CHECK (((tax_rate >= (0)::numeric) AND (tax_rate <= (28)::numeric)))`
@@ -605,14 +642,14 @@ Append-only stock ledger for opening quantities, sales and manual adjustments.
 
 | Column | Type | Null | Default | Description |
 |---|---|---|---|---|
-| `id` | bigint | no | identity | Identity. |
-| `spa_id` | bigint | no |  | Owning spa. |
+| `id` | bigint | no | identity | Surrogate primary key. |
+| `spa_id` | bigint | no |  | Owning spa (tenant). |
 | `product_id` | bigint | no |  | Product whose stock changed. |
-| `movement_type` | text | no |  | Opening, sale or manual adjustment. |
+| `movement_type` | text | no |  | Why stock changed (for example purchase, sale, adjustment). |
 | `quantity_delta` | numeric(12,3) | no |  | Positive quantity adds stock; negative quantity removes stock. |
 | `reference` | text | yes |  | Optional invoice or external reference for the movement. |
-| `note` | text | yes |  | Reason for the stock movement. |
-| `created_by` | bigint | yes |  | Login that recorded the movement. |
+| `note` | text | yes |  | Free-text reason for the movement. |
+| `created_by` | bigint | yes |  | User who recorded the movement. |
 | `created_at` | timestamp with time zone | no | `now()` | When the movement was recorded. |
 
 **Constraints**
@@ -634,18 +671,18 @@ Retail products sold through POS; stock is tracked in the spa-specific stock qua
 
 | Column | Type | Null | Default | Description |
 |---|---|---|---|---|
-| `id` | bigint | no | identity | Identity. |
-| `spa_id` | bigint | no |  | Owning spa. |
-| `name` | text | no |  | Product name. |
+| `id` | bigint | no | identity | Surrogate primary key. |
+| `spa_id` | bigint | no |  | Owning spa (tenant). |
+| `name` | text | no |  | Product name shown at checkout. |
 | `sku` | text | yes |  | Optional stock keeping unit, unique within the spa when supplied. |
-| `category` | text | yes |  | Optional product category. |
-| `price` | numeric(12,2) | no |  | Selling price in INR. |
-| `cost_price` | numeric(12,2) | no | `0` | Product cost in INR. |
+| `category` | text | yes |  | Free-text grouping used in the catalogue. |
+| `price` | numeric(12,2) | no |  | Selling price per unit, in rupees. |
+| `cost_price` | numeric(12,2) | no | `0` | Purchase cost per unit, in rupees; used for margin reports. |
 | `stock_qty` | numeric(12,3) | no | `0` | Current stock on hand, reduced atomically when products are sold. |
 | `low_stock_qty` | numeric(12,3) | no | `0` | Stock threshold used to identify products needing replenishment. |
-| `is_active` | boolean | no | `true` | Inactive products are hidden from checkout, but existing invoices remain intact. |
-| `created_at` | timestamp with time zone | no | `now()` | When the product was created. |
-| `updated_at` | timestamp with time zone | no | `now()` | Last product or stock update. |
+| `is_active` | boolean | no | `true` | False hides the product from checkout without deleting its history. |
+| `created_at` | timestamp with time zone | no | `now()` | When the product was added. |
+| `updated_at` | timestamp with time zone | no | `now()` | When the product was last edited. |
 
 **Constraints**
 
@@ -729,6 +766,7 @@ Login sessions as opaque bearer tokens. Only the SHA-256 fingerprint of a token 
 | `user_id` | bigint | no |  | Owner of the session; deleting the user deletes their sessions. |
 | `created_at` | timestamp with time zone | no | `now()` | When the user signed in. |
 | `expires_at` | timestamp with time zone | no |  | Sessions last 12 hours; expired rows are swept at the next login. |
+| `last_seen_at` | timestamp with time zone | no | `now()` | Last request made with this session (updated at most once a minute); a session idle for too long is rejected. |
 
 **Constraints**
 
@@ -765,6 +803,24 @@ Reusable daily work-time window for a spa.
 
 - `shifts_spa_name_idx`: `CREATE UNIQUE INDEX shifts_spa_name_idx ON shifts USING btree (spa_id, lower(name))`
 
+## spa_ai_settings
+
+Per-spa Ask AI configuration (the spa's own Gemini key).
+
+| Column | Type | Null | Default | Description |
+|---|---|---|---|---|
+| `spa_id` | bigint | no |  | Spa these Ask AI settings belong to (one row per spa). |
+| `gemini_api_key` | text | no |  | The spa's own Gemini API key used for Ask AI answers; never returned by the API. |
+| `updated_by` | bigint | yes |  | User who last changed the setting. |
+| `updated_at` | timestamp with time zone | no | `now()` | When the setting was last changed. |
+
+**Constraints**
+
+- Check `spa_ai_settings_gemini_api_key_check`: `CHECK (((length(btrim(gemini_api_key)) >= 1) AND (length(btrim(gemini_api_key)) <= 200)))`
+- Foreign key `spa_ai_settings_spa_id_fkey`: `FOREIGN KEY (spa_id) REFERENCES spas(id) ON DELETE CASCADE`
+- Foreign key `spa_ai_settings_updated_by_fkey`: `FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE SET NULL`
+- Primary key `spa_ai_settings_pkey`: `PRIMARY KEY (spa_id)`
+
 ## spas
 
 Each spa (business) using the system. Its admins and staff see only its data; a superadmin sees every spa.
@@ -800,6 +856,66 @@ Each spa (business) using the system. Its admins and staff see only its data; a 
 - Check `spas_rooms_check`: `CHECK ((rooms >= 0))`
 - Check `spas_therapist_count_check`: `CHECK ((therapist_count >= 0))`
 - Primary key `spas_pkey`: `PRIMARY KEY (id)`
+
+## support_ticket_messages
+
+Conversation messages on a support ticket.
+
+| Column | Type | Null | Default | Description |
+|---|---|---|---|---|
+| `id` | bigint | no | `nextval('support_ticket_messages_id_seq'::regclass)` | Surrogate primary key. |
+| `ticket_id` | bigint | no |  | Ticket this message belongs to. |
+| `sender_id` | bigint | no |  | User who wrote the message. |
+| `sender_role` | text | no |  | Role of the sender when writing (admin, staff or superadmin). |
+| `message` | text | no |  | Message text. |
+| `created_at` | timestamp with time zone | no | `now()` | When the message was posted. |
+
+**Constraints**
+
+- Check `support_ticket_messages_message_check`: `CHECK (((length(TRIM(BOTH FROM message)) >= 1) AND (length(TRIM(BOTH FROM message)) <= 5000)))`
+- Check `support_ticket_messages_sender_role_check`: `CHECK ((sender_role = ANY (ARRAY['superadmin'::text, 'admin'::text, 'staff'::text])))`
+- Foreign key `support_ticket_messages_sender_id_fkey`: `FOREIGN KEY (sender_id) REFERENCES users(id)`
+- Foreign key `support_ticket_messages_ticket_id_fkey`: `FOREIGN KEY (ticket_id) REFERENCES support_tickets(id) ON DELETE CASCADE`
+- Primary key `support_ticket_messages_pkey`: `PRIMARY KEY (id)`
+
+**Indexes**
+
+- `support_ticket_messages_ticket_idx`: `CREATE INDEX support_ticket_messages_ticket_idx ON support_ticket_messages USING btree (ticket_id, created_at, id)`
+
+## support_tickets
+
+Support desk tickets raised by spa users and handled by the platform owner.
+
+| Column | Type | Null | Default | Description |
+|---|---|---|---|---|
+| `id` | bigint | no | `nextval('support_tickets_id_seq'::regclass)` | Surrogate primary key. |
+| `spa_id` | bigint | no |  | Spa that raised the ticket. |
+| `created_by` | bigint | no |  | User who opened the ticket. |
+| `subject` | text | no |  | Short summary of the problem. |
+| `category` | text | no |  | technical, billing, account, feature_request or other. |
+| `priority` | text | no | `'normal'::text` | low, normal, high or urgent. |
+| `status` | text | no | `'open'::text` | open, in_progress, waiting_on_user, resolved or closed. |
+| `assigned_to` | bigint | yes |  | Superadmin handling the ticket. |
+| `resolution` | text | yes |  | Resolution summary written when the ticket is resolved. |
+| `created_at` | timestamp with time zone | no | `now()` | When the ticket was opened. |
+| `updated_at` | timestamp with time zone | no | `now()` | When the ticket last changed. |
+| `resolved_at` | timestamp with time zone | yes |  | When the ticket was resolved; empty while it is open. |
+
+**Constraints**
+
+- Check `support_tickets_category_check`: `CHECK ((category = ANY (ARRAY['technical'::text, 'billing'::text, 'account'::text, 'feature_request'::text, 'other'::text])))`
+- Check `support_tickets_priority_check`: `CHECK ((priority = ANY (ARRAY['low'::text, 'normal'::text, 'high'::text, 'urgent'::text])))`
+- Check `support_tickets_status_check`: `CHECK ((status = ANY (ARRAY['open'::text, 'in_progress'::text, 'waiting_on_user'::text, 'resolved'::text, 'closed'::text])))`
+- Check `support_tickets_subject_check`: `CHECK (((length(TRIM(BOTH FROM subject)) >= 4) AND (length(TRIM(BOTH FROM subject)) <= 160)))`
+- Foreign key `support_tickets_assigned_to_fkey`: `FOREIGN KEY (assigned_to) REFERENCES users(id)`
+- Foreign key `support_tickets_created_by_fkey`: `FOREIGN KEY (created_by) REFERENCES users(id)`
+- Foreign key `support_tickets_spa_id_fkey`: `FOREIGN KEY (spa_id) REFERENCES spas(id) ON DELETE CASCADE`
+- Primary key `support_tickets_pkey`: `PRIMARY KEY (id)`
+
+**Indexes**
+
+- `support_tickets_spa_updated_idx`: `CREATE INDEX support_tickets_spa_updated_idx ON support_tickets USING btree (spa_id, updated_at DESC)`
+- `support_tickets_status_updated_idx`: `CREATE INDEX support_tickets_status_updated_idx ON support_tickets USING btree (status, updated_at DESC)`
 
 ## therapist_absences
 

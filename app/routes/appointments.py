@@ -3,7 +3,7 @@ import datetime as dt
 from decimal import Decimal
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from psycopg import errors as pgerr
 
 from ..schemas import (
@@ -14,6 +14,7 @@ from ..schemas import (
     StatusIn,
     apply_discount,
     assign_package,
+    search_terms,
 )
 
 
@@ -82,7 +83,11 @@ def build(ctx) -> APIRouter:
     @router.get("/api/appointments")
     def appointments(date: Optional[dt.date] = None, date_from: Optional[dt.date] = Query(None, alias="from"),
                      date_to: Optional[dt.date] = Query(None, alias="to"), therapist_id: Optional[int] = None,
-                     status: Optional[Status] = None, u=Depends(member)):
+                     status: Optional[Status] = None, q: Optional[str] = Query(None, max_length=80),
+                     limit: int = Query(1500, ge=1, le=1500), offset: int = Query(0, ge=0),
+                     response: Response = None, u=Depends(member)):
+        """Appointments in a date range. `limit`/`offset` page through a long range, `q` filters by customer, phone,
+        service or therapist, and `X-Total-Count` says how many rows match in all."""
         sql = """SELECT a.*, c.name AS customer, c.phone, c.preferred_payment_method,
                          s.name AS service, t.name AS therapist,
                          COALESCE(pay.paid_amount,0) AS paid_amount,
@@ -108,21 +113,32 @@ def build(ctx) -> APIRouter:
                    FROM payments p WHERE p.appointment_id=a.id AND p.spa_id=a.spa_id
                  ) pay ON TRUE WHERE a.spa_id=%s"""
         args = [u["spa"]]
+        cond = ""
         if date_from or date_to:
             if not (date_from and date_to) or date_to < date_from:
                 raise HTTPException(422, "give a valid from and to date range")
             if (date_to - date_from).days > 366:
                 raise HTTPException(422, "at most one year at a time")
-            sql += " AND a.start_at >= %s AND a.start_at < %s"
+            cond += " AND a.start_at >= %s AND a.start_at < %s"
             args += [date_from, date_to + dt.timedelta(days=1)]
         elif date:
-            sql += " AND a.start_at >= %s AND a.start_at < %s"
+            cond += " AND a.start_at >= %s AND a.start_at < %s"
             args += [date, date + dt.timedelta(days=1)]
         if therapist_id:
-            sql += " AND a.therapist_id=%s"; args.append(therapist_id)
+            cond += " AND a.therapist_id=%s"; args.append(therapist_id)
         if status:
-            sql += " AND a.status=%s"; args.append(status)
-        return db.all(sql + " ORDER BY a.start_at, a.id LIMIT 1500", args)
+            cond += " AND a.status=%s"; args.append(status)
+        if q and q.strip():
+            like, digits = search_terms(q)
+            cond += (" AND (c.name ILIKE %s OR s.name ILIKE %s OR t.name ILIKE %s"
+                     " OR (%s <> '' AND regexp_replace(c.phone, '\\D', '', 'g') LIKE %s))")
+            args += [like, like, like, digits, "%" + digits + "%"]
+        if response is not None:
+            response.headers["X-Total-Count"] = str(db.one(
+                """SELECT count(*) AS n FROM appointments a JOIN customers c ON c.id=a.customer_id
+                   JOIN services s ON s.id=a.service_id JOIN therapists t ON t.id=a.therapist_id
+                   WHERE a.spa_id=%s""" + cond, args)["n"])
+        return db.all(sql + cond + " ORDER BY a.start_at, a.id LIMIT %s OFFSET %s", [*args, limit, offset])
 
     @router.post("/api/appointments", status_code=201)
     def add_appointment(b: AppointmentIn, u=Depends(member)):

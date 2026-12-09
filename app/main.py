@@ -1,4 +1,5 @@
 """StudioDesk API: app factory, bootstrap accounts and middleware. Endpoints live in app/routes/*."""
+import asyncio
 import os
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -10,6 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from . import security
 from .audit import AuditMiddleware
 from .db import Database, default_dsn
+from .headers import SecurityHeaders
 from .routes import (
     ai,
     analytics,
@@ -71,7 +73,17 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
 
     @asynccontextmanager
     async def lifespan(_app):
+        async def housekeeping():
+            while True:
+                try:
+                    await asyncio.to_thread(db.cleanup)
+                except Exception:  # noqa: BLE001 - housekeeping must never stop the API
+                    logging.getLogger("spa").exception("housekeeping failed")
+                await asyncio.sleep(15 * 60)
+
+        task = asyncio.create_task(housekeeping())
         yield
+        task.cancel()
         db.close()
 
     app = FastAPI(title="StudioDesk API", lifespan=lifespan)
@@ -88,9 +100,10 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
                                                       + ". Please report this if it keeps happening."})
 
     app.add_middleware(AuditMiddleware, db=db)
+    app.add_middleware(SecurityHeaders)
     app.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=["*"],
                        allow_headers=["Authorization", "Content-Type", "X-Spa-Id", "Idempotency-Key"],
-                       expose_headers=["Content-Disposition"],
+                       expose_headers=["Content-Disposition", "X-Total-Count", "Retry-After"],
                        max_age=3600)  # browsers reuse the preflight answer, so a cross-origin UI pays it once an hour
 
 

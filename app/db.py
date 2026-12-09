@@ -1,7 +1,7 @@
 import os
 import re
-from contextvars import ContextVar
 from contextlib import contextmanager
+from contextvars import ContextVar
 
 import psycopg
 from psycopg.adapt import Loader
@@ -9,6 +9,7 @@ from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
 from .migrate import migrate
+from .security import idle_minutes
 
 _IDENT = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
 _TZ = re.compile(r"^[A-Za-z0-9_/+\-]{1,64}$")
@@ -109,6 +110,23 @@ class Database(Tx):
         with self.pool.connection() as conn:
             with conn.transaction():
                 yield Tx(conn)
+
+    @contextmanager
+    def autonomous(self):
+        """A transaction on its own connection, committed even when the surrounding request is rolled back
+        (failed sign-in counters, which must survive the 401's rollback)."""
+        with self.pool.connection() as conn:
+            with conn.transaction():
+                yield Tx(conn)
+
+    def cleanup(self) -> None:
+        """Housekeeping that used to run inside sign-in: expired/idle sessions, old throttle rows, old idempotency keys."""
+        idle = idle_minutes()
+        with self.autonomous() as t:
+            t.run("DELETE FROM sessions WHERE expires_at < now() OR last_seen_at < now() - make_interval(mins => %s)", (idle,))
+            t.run("""DELETE FROM login_throttle WHERE window_started_at < now() - interval '1 day'
+                     AND (locked_until IS NULL OR locked_until < now())""")
+            t.run("DELETE FROM api_idempotency_keys WHERE expires_at < now()")
 
     @contextmanager
     def request_tx(self):

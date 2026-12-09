@@ -1,16 +1,16 @@
-import re
 import os
-from datetime import datetime
-from zoneinfo import ZoneInfo
+import re
 import threading
 import unittest
 import uuid
+from datetime import datetime
+from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 import psycopg
 from fastapi.testclient import TestClient
 
 from app.main import create_app
-from unittest.mock import patch
 
 DSN = os.environ.get("TEST_PG_DSN")  # e.g. postgresql://spa:spa@localhost:5432/spa (needs CREATE SCHEMA rights)
 
@@ -964,7 +964,9 @@ class TestPlanRevenue(Base):
         self.assertTrue(self.c.get(f"/api/reports/summary/pdf?month={day:%Y-%m}", headers=self.h).content.startswith(b"%PDF"))
         x = self.c.get(f"/api/reports/summary/xlsx?month={day:%Y-%m}", headers=self.h)
         self.assertEqual(x.status_code, 200)
-        import io, openpyxl
+        import io
+
+        import openpyxl
         wb = openpyxl.load_workbook(io.BytesIO(x.content))
         self.assertEqual(wb.sheetnames[:4], ["Summary", "Services done", "By therapist", "Plan sales"])
         self.assertEqual(wb["Plan sales"].max_row, 5)

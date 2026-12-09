@@ -18,10 +18,14 @@ def build(ctx) -> APIRouter:
                              (p.plan_end IS NOT NULL AND p.plan_end < CURRENT_DATE) AS spa_expired FROM sessions s
                       JOIN users u ON u.id=s.user_id LEFT JOIN spas p ON p.id=u.spa_id
                       WHERE s.token_hash=%s AND s.expires_at>now() AND u.is_active
+                        AND s.last_seen_at > now() - make_interval(mins => %s)
                         AND (u.spa_id IS NULL OR p.is_active)""",
-                   (security.fingerprint(tok),)) if tok else None
+                   (security.fingerprint(tok), security.idle_minutes())) if tok else None
         if not u:
             raise HTTPException(401, "Not authenticated")
+        # sliding idle timeout: note activity, at most once a minute per session
+        db.run("UPDATE sessions SET last_seen_at=now() WHERE token_hash=%s AND last_seen_at < now() - interval '1 minute'",
+               (security.fingerprint(tok),))
         u["spa"] = u["spa_id"]
         if u["role"] == "superadmin" and x_spa_id is not None:
             p = db.one("SELECT id,name FROM spas WHERE id=%s", (x_spa_id,))
