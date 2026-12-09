@@ -1287,7 +1287,7 @@ class TestDashboardShifts(Base):
         import datetime as d
         t, _, _ = self.seed()
         sh = self.post("/api/shifts", name="Morning", start_time="09:00", end_time="15:00").json()["id"]
-        dow = d.date.today().weekday()
+        dow = d.date.fromisoformat(management_today()).weekday()  # the app runs on the business clock (Asia/Kolkata), not the machine clock
         r = self.post("/api/shift-assignments", therapist_id=t, shift_id=sh, day_of_week=dow)
         self.assertEqual(r.status_code, 201, r.text)
         rows = self.c.get("/api/dashboard", headers=self.h).json()["today_shifts"]
