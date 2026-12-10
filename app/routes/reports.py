@@ -380,7 +380,7 @@ def build(ctx) -> APIRouter:
                     customer_id: int | None = Query(None), service_id: int | None = Query(None), user=Depends(admin)):
         """The same report as /api/reports/summary (same filters), as a PDF to download or print."""
         r, name = report_for(month, therapist_id, date_from, date_to, customer_id, service_id, user, method)
-        return Response(payroll.report_pdf(r, user["spa_name"]), media_type="application/pdf",
+        return Response(payroll.report_pdf(r, user["spa_name"], user.get("username", "")), media_type="application/pdf",
                         headers={"Content-Disposition": f'attachment; filename="{name}.pdf"'})
 
     @router.get("/api/reports/summary/xlsx")
@@ -391,7 +391,7 @@ def build(ctx) -> APIRouter:
                      customer_id: int | None = Query(None), service_id: int | None = Query(None), user=Depends(admin)):
         """The same report as an Excel workbook (Summary, Services done, By therapist, Plan sales)."""
         r, name = report_for(month, therapist_id, date_from, date_to, customer_id, service_id, user, method)
-        return Response(payroll.report_xlsx(r, user["spa_name"]),
+        return Response(payroll.report_xlsx(r, user["spa_name"], user.get("username", "")),
                         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                         headers={"Content-Disposition": f'attachment; filename="{name}.xlsx"'})
 
