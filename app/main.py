@@ -23,6 +23,7 @@ from .routes import (
     deps,
     expenses,
     onboarding,
+    ops_insights,
     payments,
     payroll,
     plans,
@@ -109,6 +110,6 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
 
     # Route modules, registered in this order (it matters only where two paths could overlap).
     ctx = SimpleNamespace(app=app, db=db)
-    for module in (deps, ai, auth, spas, users, customers, staff, appointments, dashboard, products, pos, payments, plans, onboarding, reports, payroll, expenses, system, analytics, auditlog, support):
+    for module in (deps, ai, auth, spas, users, customers, staff, appointments, dashboard, products, pos, payments, plans, onboarding, reports, payroll, expenses, system, analytics, auditlog, support, ops_insights):
         app.include_router(module.build(ctx))
     return app
