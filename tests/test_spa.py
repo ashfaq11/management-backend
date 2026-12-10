@@ -1528,3 +1528,15 @@ class TestOpsInsights(Base):
 
 def dt_date(v):
     return datetime.strptime(v[:10], "%Y-%m-%d")
+
+
+class TestAppointmentById(Base):
+    def test_filter_by_id_ignores_date_and_is_spa_scoped(self):
+        t, s, c = self.seed()
+        a = self.post("/api/appointments", customer_id=c, therapist_id=t, service_id=s, start_at="2026-11-20T10:00").json()["id"]
+        self.post("/api/appointments", customer_id=c, therapist_id=t, service_id=s, start_at="2026-11-21T10:00")
+        r = self.c.get(f"/api/appointments?id={a}", headers=self.h)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual([x["id"] for x in r.json()], [a])
+        self.assertEqual(r.json()[0]["customer"], "Ravi")
+        self.assertEqual(self.c.get("/api/appointments?id=99999999", headers=self.h).json(), [])
