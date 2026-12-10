@@ -79,6 +79,17 @@ def build(ctx) -> APIRouter:
                                                  WHERE r.spa_id=%s AND r.refunded_at::date=CURRENT_DATE),0) AS refunds
                                 FROM payments p WHERE p.spa_id=%s AND p.received_at::date=CURRENT_DATE""",
                              (u["spa"], u["spa"]))
+        yesterday_row = db.one("""SELECT COUNT(*) AS total,
+                                         COUNT(*) FILTER (WHERE status='completed') AS completed,
+                                         COALESCE(SUM(price) FILTER (WHERE status='completed'),0) AS completed_value
+                                  FROM appointments WHERE spa_id=%s AND start_at::date=CURRENT_DATE-1""", (u["spa"],))
+        yesterday_collections = db.one("""SELECT COALESCE(SUM(p.amount),0) AS gross,
+                                       COALESCE((SELECT SUM(r.amount) FROM payment_refunds r
+                                                 WHERE r.spa_id=%s AND r.refunded_at::date=CURRENT_DATE-1),0) AS refunds
+                                FROM payments p WHERE p.spa_id=%s AND p.received_at::date=CURRENT_DATE-1""",
+                             (u["spa"], u["spa"]))
+        customers_yesterday = db.one("SELECT COUNT(*) AS n FROM customers WHERE spa_id=%s AND created_at::date=CURRENT_DATE-1",
+                                     (u["spa"],))["n"]
         customers_today = db.one("SELECT COUNT(*) AS n FROM customers WHERE spa_id=%s AND created_at::date=CURRENT_DATE",
                                  (u["spa"],))["n"]
         total_customers = db.one("SELECT COUNT(*) AS n FROM customers WHERE spa_id=%s", (u["spa"],))["n"]
@@ -153,6 +164,10 @@ def build(ctx) -> APIRouter:
                 "today_shifts": today_shifts, "team_performance": team_performance,
                 "collections": {"gross": float(collections["gross"]), "refunds": float(collections["refunds"]),
                                 "net": float(collections["gross"]-collections["refunds"])},
+                "yesterday": {"total": int(yesterday_row["total"]), "completed": int(yesterday_row["completed"]),
+                              "completed_value": float(yesterday_row["completed_value"]),
+                              "collections_net": float(yesterday_collections["gross"]-yesterday_collections["refunds"]),
+                              "new_customers": int(customers_yesterday)},
                 "customers_today": customers_today, "total_customers": total_customers,
                 "therapists_on_shift": on_shift, "monthly": monthly, "upcoming": upcoming}
 

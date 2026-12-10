@@ -1049,6 +1049,7 @@ class TestPriorityOneOperations(Base):
         self.assertIn("upcoming", body)
         self.assertEqual(len(body["monthly"]), 6)
         self.assertTrue(all({"month","completed","revenue","new_customers"} <= set(x) for x in body["monthly"]))
+        self.assertTrue({"total","completed","completed_value","collections_net","new_customers"} <= set(body["yesterday"]))
 
     def test_staff_cannot_add_prepaid_plan_during_onboarding(self):
         self.post("/api/users", username="planstaff", password="planstaff1", role="staff")
