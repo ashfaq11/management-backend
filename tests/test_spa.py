@@ -870,6 +870,18 @@ class TestCustomerPlans(Base):
         self.assertEqual(body["payment"]["balance_due"], 0.0)
         self.assertEqual(self.customer(c)["plans"][0]["balance"], 0.0)
 
+    def test_short_hours_plan_covers_its_share_and_cash_pays_the_rest(self):
+        t, s, c = self.seed()
+        self.add_plan(c, name="One hour", plan_type="hours", amount=1)
+        r = self.post("/api/appointments", customer_id=c, therapist_id=t, service_id=s, start_at="2026-11-20T10:00",
+                      price=1000, duration_min=120, plan_type="hours", plan_partial=True, complete_now=True,
+                      collect_amount=500, collect_method="upi")
+        self.assertEqual(r.status_code, 201, r.text)
+        body = r.json()
+        self.assertEqual(body["plan_deduction"]["amount"], 1.0)
+        self.assertEqual(body["plan_deduction"]["balance_due"], 500.0)
+        self.assertEqual(body["payment"]["balance_due"], 0.0)
+
     def test_short_wallet_without_partial_flag_is_still_refused_at_booking(self):
         t, s, c = self.seed()
         self.add_plan(c, name="Small wallet", plan_type="rupees", amount=1000)
