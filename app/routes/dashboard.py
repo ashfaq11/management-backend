@@ -79,6 +79,17 @@ def build(ctx) -> APIRouter:
                                                  WHERE r.spa_id=%s AND r.refunded_at::date=CURRENT_DATE),0) AS refunds
                                 FROM payments p WHERE p.spa_id=%s AND p.received_at::date=CURRENT_DATE""",
                              (u["spa"], u["spa"]))
+        yesterday_row = db.one("""SELECT COUNT(*) AS total,
+                                         COUNT(*) FILTER (WHERE status='completed') AS completed,
+                                         COALESCE(SUM(price) FILTER (WHERE status='completed'),0) AS completed_value
+                                  FROM appointments WHERE spa_id=%s AND start_at::date=CURRENT_DATE-1""", (u["spa"],))
+        yesterday_collections = db.one("""SELECT COALESCE(SUM(p.amount),0) AS gross,
+                                       COALESCE((SELECT SUM(r.amount) FROM payment_refunds r
+                                                 WHERE r.spa_id=%s AND r.refunded_at::date=CURRENT_DATE-1),0) AS refunds
+                                FROM payments p WHERE p.spa_id=%s AND p.received_at::date=CURRENT_DATE-1""",
+                             (u["spa"], u["spa"]))
+        customers_yesterday = db.one("SELECT COUNT(*) AS n FROM customers WHERE spa_id=%s AND created_at::date=CURRENT_DATE-1",
+                                     (u["spa"],))["n"]
         customers_today = db.one("SELECT COUNT(*) AS n FROM customers WHERE spa_id=%s AND created_at::date=CURRENT_DATE",
                                  (u["spa"],))["n"]
         total_customers = db.one("SELECT COUNT(*) AS n FROM customers WHERE spa_id=%s", (u["spa"],))["n"]
@@ -103,6 +114,24 @@ def build(ctx) -> APIRouter:
                                     COALESCE(customers_month.new_customers,0) AS new_customers
                              FROM months LEFT JOIN visits USING(m) LEFT JOIN customers_month USING(m)
                              ORDER BY months.m""", (u["spa"],u["spa"]))
+        daily = db.all("""WITH days AS (SELECT generate_series(CURRENT_DATE-13, CURRENT_DATE, interval '1 day')::date AS d),
+                           appts AS (SELECT start_at::date AS d, COUNT(*) AS appointments,
+                                            COUNT(*) FILTER (WHERE status='completed') AS completed,
+                                            COALESCE(SUM(price) FILTER (WHERE status='completed'),0) AS service_value
+                                     FROM appointments WHERE spa_id=%s AND start_at::date >= CURRENT_DATE-13 GROUP BY 1),
+                           pays AS (SELECT received_at::date AS d, SUM(amount) AS gross FROM payments
+                                    WHERE spa_id=%s AND received_at::date >= CURRENT_DATE-13 GROUP BY 1),
+                           refs AS (SELECT refunded_at::date AS d, SUM(amount) AS refunds FROM payment_refunds
+                                    WHERE spa_id=%s AND refunded_at::date >= CURRENT_DATE-13 GROUP BY 1),
+                           custs AS (SELECT created_at::date AS d, COUNT(*) AS new_customers FROM customers
+                                     WHERE spa_id=%s AND created_at::date >= CURRENT_DATE-13 GROUP BY 1)
+                         SELECT to_char(days.d,'YYYY-MM-DD') AS date,
+                                COALESCE(appts.appointments,0)::int AS appointments, COALESCE(appts.completed,0)::int AS completed,
+                                COALESCE(appts.service_value,0)::float AS service_value,
+                                (COALESCE(pays.gross,0)-COALESCE(refs.refunds,0))::float AS collections,
+                                COALESCE(custs.new_customers,0)::int AS new_customers
+                         FROM days LEFT JOIN appts USING(d) LEFT JOIN pays USING(d) LEFT JOIN refs USING(d) LEFT JOIN custs USING(d)
+                         ORDER BY days.d""", (u["spa"], u["spa"], u["spa"], u["spa"]))
         upcoming = db.all("""SELECT a.id, a.start_at, a.duration_min, a.price, a.status,
                                     c.name AS customer, c.phone, s.name AS service, t.name AS therapist,
                                     COALESCE(pay.paid_amount,0) AS paid_amount,
@@ -153,7 +182,11 @@ def build(ctx) -> APIRouter:
                 "today_shifts": today_shifts, "team_performance": team_performance,
                 "collections": {"gross": float(collections["gross"]), "refunds": float(collections["refunds"]),
                                 "net": float(collections["gross"]-collections["refunds"])},
+                "yesterday": {"total": int(yesterday_row["total"]), "completed": int(yesterday_row["completed"]),
+                              "completed_value": float(yesterday_row["completed_value"]),
+                              "collections_net": float(yesterday_collections["gross"]-yesterday_collections["refunds"]),
+                              "new_customers": int(customers_yesterday)},
                 "customers_today": customers_today, "total_customers": total_customers,
-                "therapists_on_shift": on_shift, "monthly": monthly, "upcoming": upcoming}
+                "therapists_on_shift": on_shift, "monthly": monthly, "daily": daily, "upcoming": upcoming}
 
     return router

@@ -1049,6 +1049,10 @@ class TestPriorityOneOperations(Base):
         self.assertIn("upcoming", body)
         self.assertEqual(len(body["monthly"]), 6)
         self.assertTrue(all({"month","completed","revenue","new_customers"} <= set(x) for x in body["monthly"]))
+        self.assertTrue({"total","completed","completed_value","collections_net","new_customers"} <= set(body["yesterday"]))
+        self.assertEqual(len(body["daily"]), 14)
+        self.assertTrue(all({"date","appointments","completed","service_value","collections","new_customers"} <= set(x) for x in body["daily"]))
+        self.assertEqual(body["daily"][-1]["new_customers"], body["customers_today"])
 
     def test_staff_cannot_add_prepaid_plan_during_onboarding(self):
         self.post("/api/users", username="planstaff", password="planstaff1", role="staff")
@@ -1467,3 +1471,72 @@ class TestAppointmentTax(Base):
             service_id=service, start_at="2026-11-20T10:00", tax_rate=18,
         )
         self.assertEqual(response.status_code, 422)
+
+
+class TestOpsInsights(Base):
+    def test_spread_splits_minutes_across_hours(self):
+        from app.routes.ops_insights import spread
+        self.assertEqual(spread(9 * 60 + 30, 11 * 60 + 15), {9: 30, 10: 60, 11: 15})
+        self.assertEqual(spread(600, 600), {})
+
+    def test_utilisation_counts_booked_against_rostered(self):
+        t, s, c = self.seed()
+        sh = self.post("/api/shifts", name="Day", start_time="10:00", end_time="12:00").json()["id"]
+        self.post("/api/shift-assignments", therapist_id=t, shift_id=sh, day_of_week=0)  # Mondays
+        self.post("/api/appointments", customer_id=c, therapist_id=t, service_id=s, start_at="2026-11-16T10:30")  # a Monday, 60 min
+        r = self.c.get("/api/reports/utilisation?date_from=2026-11-16&date_to=2026-11-22", headers=self.h)
+        self.assertEqual(r.status_code, 200, r.text)
+        b = r.json()
+        cells = {(x["dow"], x["hour"]): x for x in b["cells"]}
+        self.assertEqual((b["first_hour"], b["last_hour"]), (10, 11))
+        self.assertEqual((cells[(0, 10)]["rostered_min"], cells[(0, 10)]["booked_min"]), (60, 30))
+        self.assertEqual((cells[(0, 11)]["rostered_min"], cells[(0, 11)]["booked_min"]), (60, 30))
+        self.assertEqual(b["totals"], {"rostered_min": 120, "booked_min": 60, "utilisation": 0.5})
+        self.assertEqual(b["therapists"][0]["utilisation"], 0.5)
+
+    def test_utilisation_rejects_bad_ranges_and_staff(self):
+        self.assertEqual(self.c.get("/api/reports/utilisation?date_from=2026-11-20&date_to=2026-11-01", headers=self.h).status_code, 422)
+        self.assertEqual(self.c.get("/api/reports/utilisation?date_from=2026-01-01&date_to=2026-12-31", headers=self.h).status_code, 422)
+        self.post("/api/users", username="front", password="frontdesk1", role="staff")
+        tok = self.c.post("/api/auth/login", json={"username": "front", "password": "frontdesk1"}).json()["token"]
+        h = {"Authorization": f"Bearer {tok}"}
+        self.assertEqual(self.c.get("/api/reports/utilisation", headers=h).status_code, 403)
+        self.assertEqual(self.c.get("/api/dues", headers=h).status_code, 403)
+
+    def test_dues_combine_appointments_and_memberships(self):
+        t, s, c = self.seed()
+        a = self.post("/api/appointments", customer_id=c, therapist_id=t, service_id=s, start_at="2026-11-20T10:00").json()["id"]
+        self.c.patch(f"/api/appointments/{a}/status", json={"status": "completed"}, headers=self.h)
+        self.assertEqual(self.c.get("/api/dues", headers=self.h).json()["totals"]["total_due"], 2000)
+        self.post(f"/api/appointments/{a}/payments", amount=500, method="cash")
+        self.post(f"/api/customers/{c}/plans", plan_type="rupees", amount=3000, price_paid=3000, paid=False, name="Wallet")
+        r = self.c.get("/api/dues", headers=self.h)
+        self.assertEqual(r.status_code, 200, r.text)
+        b = r.json()
+        self.assertEqual(len(b["customers"]), 1)
+        row = b["customers"][0]
+        self.assertEqual((row["customer"], row["appointment_due"], row["membership_due"], row["total_due"]), ("Ravi", 1500, 3000, 4500))
+        self.assertEqual({i["type"] for i in row["items"]}, {"appointment", "membership"})
+        self.assertEqual(b["totals"]["total_due"], 4500)
+        self.assertEqual(self.c.get("/api/dues?q=zzz", headers=self.h).json()["customers"], [])
+        self.assertEqual(len(self.c.get("/api/dues?q=9990", headers=self.h).json()["customers"]), 1)
+
+    def test_utilisation_defaults_to_last_28_days(self):
+        b = self.c.get("/api/reports/utilisation", headers=self.h).json()
+        self.assertEqual((dt_date(b["date_to"]) - dt_date(b["date_from"])).days, 27)
+
+
+def dt_date(v):
+    return datetime.strptime(v[:10], "%Y-%m-%d")
+
+
+class TestAppointmentById(Base):
+    def test_filter_by_id_ignores_date_and_is_spa_scoped(self):
+        t, s, c = self.seed()
+        a = self.post("/api/appointments", customer_id=c, therapist_id=t, service_id=s, start_at="2026-11-20T10:00").json()["id"]
+        self.post("/api/appointments", customer_id=c, therapist_id=t, service_id=s, start_at="2026-11-21T10:00")
+        r = self.c.get(f"/api/appointments?id={a}", headers=self.h)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual([x["id"] for x in r.json()], [a])
+        self.assertEqual(r.json()[0]["customer"], "Ravi")
+        self.assertEqual(self.c.get("/api/appointments?id=99999999", headers=self.h).json(), [])

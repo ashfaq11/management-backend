@@ -84,6 +84,7 @@ def build(ctx) -> APIRouter:
     def appointments(date: Optional[dt.date] = None, date_from: Optional[dt.date] = Query(None, alias="from"),
                      date_to: Optional[dt.date] = Query(None, alias="to"), therapist_id: Optional[int] = None,
                      status: Optional[Status] = None, q: Optional[str] = Query(None, max_length=80),
+                     id: Optional[int] = Query(None, ge=1),
                      limit: int = Query(1500, ge=1, le=1500), offset: int = Query(0, ge=0),
                      response: Response = None, u=Depends(member)):
         """Appointments in a date range. `limit`/`offset` page through a long range, `q` filters by customer, phone,
@@ -124,6 +125,8 @@ def build(ctx) -> APIRouter:
         elif date:
             cond += " AND a.start_at >= %s AND a.start_at < %s"
             args += [date, date + dt.timedelta(days=1)]
+        if id:  # one appointment by number (the edit page), whatever its date
+            cond += " AND a.id=%s"; args.append(id)
         if therapist_id:
             cond += " AND a.therapist_id=%s"; args.append(therapist_id)
         if status:
