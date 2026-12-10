@@ -172,7 +172,7 @@ def build(ctx) -> APIRouter:
                                                 by=u["id"], plan_id=package_id)
                 elif b.plan_type:
                     deduction = deduct_plan(t, a, b.plan_type, b.deduct_amount, u["spa"], True,
-                                            by=u["id"], plan_id=b.plan_id)
+                                            partial=b.plan_partial, by=u["id"], plan_id=b.plan_id)
 
                 if b.complete_now:
                     t.run("UPDATE appointments SET status='completed', updated_at=now() WHERE id=%s", (aid,))

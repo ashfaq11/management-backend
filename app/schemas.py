@@ -203,6 +203,7 @@ class AppointmentIn(BaseModel):
     plan_type: Optional[Literal["hours", "rupees"]] = None  # pay from a plan: deducted at booking
     deduct_amount: Optional[float] = Field(default=None, gt=0, le=1000)
     plan_id: Optional[int] = None  # the membership to deduct from (with plan_type)
+    plan_partial: bool = False  # balance too small: use what is left, the rest is paid another way
     discount_type: Optional[Literal["amount", "percent", "none"]] = None  # None on edit = keep as it was
     discount_value: Optional[float] = Field(default=None, ge=0, le=1000000)
     # Create-only fields let appointment, package sale, redemption, completion and collection commit atomically.
