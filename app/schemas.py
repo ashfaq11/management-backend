@@ -399,6 +399,15 @@ class CurrencyIn(BaseModel):
     currency: Literal['INR', 'USD', 'EUR', 'GBP', 'AED', 'SAR', 'SGD', 'AUD', 'CAD']
 
 
+class SpaSettingsIn(BaseModel):
+    currency: Literal['INR', 'USD', 'EUR', 'GBP', 'AED', 'SAR', 'SGD', 'AUD', 'CAD']
+    timezone: str = Field(min_length=3, max_length=64)
+    phone_code: str = Field(pattern=r"^[0-9]{1,4}$")
+    tax_label: str = Field(min_length=1, max_length=20)
+    default_tax_rate: Decimal = Field(ge=0, le=28, max_digits=5, decimal_places=2)
+    date_format: Literal['d MMM yyyy', 'dd/MM/yyyy', 'MM/dd/yyyy', 'yyyy-MM-dd']
+
+
 class SpaIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
 

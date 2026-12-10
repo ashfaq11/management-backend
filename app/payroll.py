@@ -3,7 +3,7 @@
 Incentive = sum of price of the therapist's COMPLETED appointments in the month
 x the therapist's incentive_percent. Prices are snapshotted on the appointment.
 """
-from .currency import money as _money, sym as _sym
+from .currency import money as _money, sym as _sym, tax_label as _tax, tz as _tz
 import calendar
 import datetime as dt
 import io
@@ -67,7 +67,7 @@ def compute_payslip(db, therapist: dict, month: str) -> dict:
 def generated_at() -> dt.datetime:
     """Now, in India time: what every export prints as its generated date."""
     from zoneinfo import ZoneInfo
-    return dt.datetime.now(ZoneInfo("Asia/Kolkata"))
+    return dt.datetime.now(ZoneInfo(_tz()))
 
 
 
@@ -212,12 +212,12 @@ def pos_invoice_pdf(sale: dict, items: list[dict], tenders: list[dict], business
     if float(sale.get("discount") or 0) > 0:
         totals.append(("Discount","− " + _money(float(sale["discount"])),False))
     if float(sale.get("tax_amount") or 0) > 0:
-        totals.append((f"Tax ({float(sale.get('tax_rate') or 0):g}%)",_money(float(sale["tax_amount"])),False))
+        totals.append((f"{_tax()} ({float(sale.get('tax_rate') or 0):g}%)",_money(float(sale["tax_amount"])),False))
     if float(sale.get("tip_amount") or 0) > 0:
         totals.append(("Tip / gratuity",_money(float(sale["tip_amount"])),False))
     totals.append(("TOTAL PAID",_money(float(sale.get("total") or 0)),True))
     return _branded_receipt_pdf(
-        business=business,title="Tax invoice" if float(sale.get("tax_amount") or 0) > 0 else "Invoice",number=sale.get("invoice_number") or f"INV-{sale['id']:06d}",
+        business=business,title=f"{_tax()} invoice" if float(sale.get("tax_amount") or 0) > 0 else "Invoice",number=sale.get("invoice_number") or f"INV-{sale['id']:06d}",
         issued=str(sale.get("created_at") or "")[:16].replace("T"," "),
         customer=sale.get("customer") or "Walk-in customer",phone=sale.get("phone") or "",
         address=sale.get("spa_address") or "",gstin=sale.get("gstin") or "",
@@ -310,7 +310,7 @@ class _Pdf:
         fonts()
         self.c = colors
         self.business, self.title, self.period, self.subtitle, self.generated_by = business, title, period, subtitle, generated_by
-        self.when = generated_at().strftime("%d %b %Y, %I:%M %p IST")
+        self.when = generated_at().strftime("%d %b %Y, %I:%M %p %Z")
         base = ParagraphStyle("b", parent=getSampleStyleSheet()["Normal"], fontName="Inter")
         self.st = {
             "h": ParagraphStyle("h", parent=base, fontName="Inter-Bold", fontSize=11.5, textColor=colors.HexColor(self.ACC),
@@ -723,7 +723,7 @@ def receipt_pdf(p: dict, refunds: list, business: str) -> bytes:
                    [f"Discount{pct}", "− " + money(visit_discount)]]
     totals.append(["Paid towards service" if visit_discount else "Subtotal", money(base_paid)])
     if p.get("tax_applied") and tax_paid:
-        totals.append([f"Tax ({float(p.get('tax_rate') or 0):g}%)", money(tax_paid)])
+        totals.append([f"{_tax()} ({float(p.get('tax_rate') or 0):g}%)", money(tax_paid)])
     if refunded:
         totals.append(["Refunds", "− " + money(refunded)])
     totals.append(["TOTAL PAID", money(net)])
@@ -787,7 +787,7 @@ def report_xlsx(r: dict, business: str, generated_by: str = "") -> bytes:
     head = Font(bold=True, color="FFFFFF")
     fill = PatternFill("solid", fgColor="0E6E6A")
     period_text = period_label(r.get("month"), r.get("from"), r.get("to"))
-    generated_text = f"Generated: {generated_at():%d %b %Y, %I:%M:%S %p} IST  |  Prepared by: {generated_by or 'Authorized user'}"
+    generated_text = f"Generated: {generated_at():%d %b %Y, %I:%M:%S %p %Z}  |  Prepared by: {generated_by or 'Authorized user'}"
     money = "#,##0.00"
 
     def sheet(ws, title, header, rows, money_cols=(), total=None):
@@ -829,7 +829,7 @@ def report_xlsx(r: dict, business: str, generated_by: str = "") -> bytes:
     ws = wb.active
     period = period_label(r.get("month"), r.get("from"), r.get("to"))
     rows = [["Spa", business], ["Report", "Revenue report"], ["Period", period],
-            ["Generated", generated_at().strftime("%d %b %Y, %I:%M %p IST")]]
+            ["Generated", generated_at().strftime("%d %b %Y, %I:%M %p %Z")]]
     for key, label in (("therapist", "Therapist"), ("customer", "Customer"), ("service", "Service")):
         if r.get(key):
             rows.append([label, r[key]])
@@ -924,7 +924,7 @@ def report_workbook(business: str, title: str, period: str, columns: list, rows:
         (1, business, Font(name="Aptos Display", size=19, bold=True, color="FFFFFF")),
         (2, title, Font(name="Aptos", size=14, bold=True, color="0E6E6A")),
         (3, f"Period: {period or 'All available data'}", Font(name="Aptos", size=10, color="344054")),
-        (4, f"Generated: {generated_at():%d %b %Y, %I:%M:%S %p} IST  |  Prepared by: {generated_by or 'Authorized user'}", Font(name="Aptos", size=9, italic=True, color="667085"))
+        (4, f"Generated: {generated_at():%d %b %Y, %I:%M:%S %p %Z}  |  Prepared by: {generated_by or 'Authorized user'}", Font(name="Aptos", size=9, italic=True, color="667085"))
     ]:
         ws.merge_cells(start_row=row, start_column=1, end_row=row, end_column=count)
         cell = ws.cell(row, 1, value); cell.font = style

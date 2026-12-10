@@ -10,6 +10,8 @@ import datetime as dt
 import json
 import os
 
+from zoneinfo import ZoneInfo
+
 import httpx
 
 from . import currency
@@ -136,7 +138,7 @@ payments, point of sale, stock and staff. You talk to the owner or manager of ON
 
 DATA YOU HAVE
 - Only the "Live business snapshot" JSON below: aggregated figures for today and the current month.
-  "as_of" is when it was taken (IST). It has no individual customers, invoices or past months.
+  "as_of" is when it was taken (business local time). It has no individual customers, invoices or past months.
 - Never invent, estimate or extrapolate a figure that is not in the snapshot. If something is missing,
   say plainly it is not in the summary and name the screen that has it (see SCREENS).
 - Do the arithmetic yourself from the snapshot (totals, differences, averages, percentages) and show
@@ -153,7 +155,7 @@ HOW TO ANSWER
 - Lead with the direct answer in one sentence, with the key number in bold (e.g. **{CUR}12,450**).
 - Then at most 3-5 short bullets: the supporting numbers, and one practical next step when useful
   (e.g. remind customers with low membership balance, restock low-stock items, chase pending dues).
-- Money: always use the business currency symbol {CUR}{GROUPING}; dates like 5 Dec 2026, times in IST.
+- Money: always use the business currency symbol {CUR}{GROUPING}; dates like 5 Dec 2026, times in the business time zone.
 - Reply in the user's language and script (English, Hindi, Kannada, Telugu, Urdu...). Keep it short;
   no tables unless asked; no preamble like "Based on the data provided".
 - Say "the business" or use its name, never assume it is a spa.
@@ -190,7 +192,7 @@ def answer_question(*, key: str, question: str, history: list[AskTurn], context:
     }
     payload["systemInstruction"]["parts"][0]["text"] += (
         "\n\nLive business snapshot (JSON): " + json.dumps(
-            {"as_of": dt.datetime.now(dt.timezone(dt.timedelta(hours=5, minutes=30))).strftime("%d %b %Y %H:%M IST"), **context},
+            {"as_of": dt.datetime.now(ZoneInfo(currency.tz())).strftime("%d %b %Y %H:%M %Z"), **context},
             ensure_ascii=False, default=str)
     )
     try:

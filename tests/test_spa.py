@@ -1470,6 +1470,25 @@ class TestCurrency(Base):
         self.c.put("/api/spa/currency", json={"currency": "INR"}, headers=self.h)
 
 
+class TestSpaSettings(Base):
+    def test_admin_sets_regional_settings(self):
+        cur = self.c.get("/api/spa/settings", headers=self.h).json()
+        self.assertEqual((cur["currency"], cur["timezone"], cur["phone_code"], cur["tax_label"], cur["date_format"]),
+                         ("INR", "Asia/Kolkata", "91", "Tax", "d MMM yyyy"))
+        body = {"currency": "AED", "timezone": "Asia/Dubai", "phone_code": "971", "tax_label": "VAT",
+                "default_tax_rate": 5, "date_format": "dd/MM/yyyy"}
+        self.assertEqual(self.c.put("/api/spa/settings", json={**body, "timezone": "Mars/Base"}, headers=self.h).status_code, 422)
+        self.assertEqual(self.c.put("/api/spa/settings", json={**body, "phone_code": "+971"}, headers=self.h).status_code, 422)
+        r = self.c.put("/api/spa/settings", json=body, headers=self.h)
+        self.assertEqual(r.status_code, 200, r.text)
+        me = self.c.get("/api/auth/me", headers=self.h).json()
+        self.assertEqual((me["currency"], me["timezone"], me["phone_code"], me["tax_label"]), ("AED", "Asia/Dubai", "971", "VAT"))
+        self.assertEqual(float(me["default_tax_rate"]), 5.0)
+        self.assertEqual(self.c.get("/api/spas", headers=self.h).json()[0]["currency"], "AED")
+        self.c.put("/api/spa/settings", json={"currency": "INR", "timezone": "Asia/Kolkata", "phone_code": "91",
+                   "tax_label": "Tax", "default_tax_rate": 18, "date_format": "d MMM yyyy"}, headers=self.h)
+
+
 class TestAppointmentTax(Base):
     def test_tax_is_optional_and_included_in_direct_payment_balance(self):
         therapist, service, customer = self.seed()

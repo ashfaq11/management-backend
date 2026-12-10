@@ -850,13 +850,23 @@ Each spa (business) using the system. Its admins and staff see only its data; a 
 | `manager_phone` | text | yes |  | Manager phone. |
 | `wa_templates` | jsonb | no | `'{}'::jsonb` | WhatsApp message templates set on the Settings page; missing keys use built-in texts. |
 | `currency` | text | no | `'INR'::text` | ISO code of the currency the business shows amounts in (display only; no conversion). |
+| `timezone` | text | no | `'Asia/Kolkata'::text` | IANA time zone used for "generated at" stamps and assistant answers. |
+| `phone_code` | text | no | `'91'::text` | Country calling code (digits) added to 10-digit numbers for WhatsApp links. |
+| `tax_label` | text | no | `'Tax'::text` | What tax is called on receipts and screens, e.g. GST, VAT or Tax. |
+| `default_tax_rate` | numeric(5,2) | no | `18` | Rate (%) pre-filled when tax is switched on for a visit or sale. |
+| `date_format` | text | no | `'d MMM yyyy'::text` | How dates are shown on screens. |
 
 **Constraints**
 
 - Check `spas_currency_check`: `CHECK ((currency = ANY (ARRAY['INR'::text, 'USD'::text, 'EUR'::text, 'GBP'::text, 'AED'::text, 'SAR'::text, 'SGD'::text, 'AUD'::text, 'CAD'::text])))`
+- Check `spas_date_format_check`: `CHECK ((date_format = ANY (ARRAY['d MMM yyyy'::text, 'dd/MM/yyyy'::text, 'MM/dd/yyyy'::text, 'yyyy-MM-dd'::text])))`
+- Check `spas_default_tax_rate_check`: `CHECK (((default_tax_rate >= (0)::numeric) AND (default_tax_rate <= (28)::numeric)))`
 - Check `spas_name_check`: `CHECK ((length(btrim(name)) > 0))`
+- Check `spas_phone_code_check`: `CHECK ((phone_code ~ '^[0-9]{1,4}$'::text))`
 - Check `spas_rooms_check`: `CHECK ((rooms >= 0))`
+- Check `spas_tax_label_check`: `CHECK (((length(tax_label) >= 1) AND (length(tax_label) <= 20)))`
 - Check `spas_therapist_count_check`: `CHECK ((therapist_count >= 0))`
+- Check `spas_timezone_check`: `CHECK (((length(timezone) >= 3) AND (length(timezone) <= 64)))`
 - Primary key `spas_pkey`: `PRIMARY KEY (id)`
 
 ## support_ticket_messages
