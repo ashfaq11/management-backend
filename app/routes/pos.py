@@ -5,7 +5,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Response
 
-from .. import payroll
+from .. import currency, payroll
 from ..idempotency import begin as begin_idempotency
 from ..idempotency import finish as finish_idempotency
 from ..schemas import PosCheckoutIn
@@ -187,7 +187,7 @@ def build(ctx) -> APIRouter:
             total = money(taxable + tax + tip)
             tender_total = money(sum((x.amount for x in b.payments), Decimal("0")))
             if total > 0 and abs(tender_total - total) > Decimal("0.01"):
-                raise HTTPException(422, f"Payment split must equal the invoice total of Rs {total:.2f}")
+                raise HTTPException(422, f"Payment split must equal the invoice total of {currency.sym()}{total:.2f}")
             if total == 0 and tender_total != 0:
                 raise HTTPException(422, "A zero-value invoice cannot accept a payment")
 

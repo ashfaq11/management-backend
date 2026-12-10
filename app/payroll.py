@@ -3,6 +3,7 @@
 Incentive = sum of price of the therapist's COMPLETED appointments in the month
 x the therapist's incentive_percent. Prices are snapshotted on the appointment.
 """
+from .currency import money as _money, sym as _sym
 import calendar
 import datetime as dt
 import io
@@ -104,7 +105,7 @@ def _branded_receipt_pdf(*, business: str, title: str, number: str, issued: str,
     heading = st("unified_heading", fontName="Inter-Bold", fontSize=16, leading=19, alignment=TA_RIGHT)
     amount_style = st("unified_amount", fontName="Inter-Bold", fontSize=15, leading=18,
                       alignment=TA_RIGHT, textColor=accent)
-    money = lambda v: "₹{:,.2f}".format(float(v or 0))
+    money = _money
     safe = lambda v: escape(str(v or ""))
     story = []
     logo = ""
@@ -148,7 +149,7 @@ def _branded_receipt_pdf(*, business: str, title: str, number: str, issued: str,
     if items:
         story.append(Paragraph("ITEMS & SERVICES", st("unified_items_heading",fontName="Inter-Bold",fontSize=8,leading=10)))
         # Discount and tax columns appear only when some line actually has a discount or tax.
-        def _blank(v): return str(v).replace("₹","").replace(",","").replace("−","").strip() in ("", "—", "-", "0", "0.00")
+        def _blank(v): return str(v).replace(_sym(),"").replace(",","").replace("−","").strip() in ("", "—", "-", "0", "0.00")
         heads, widths = ["DESCRIPTION","QTY","RATE","DISCOUNT","TAX","AMOUNT"], [128,28,54,48,46,55]
         keep = [c for c in range(6) if c not in (3, 4) or not all(_blank(it[c]) for it in items)]
         spare = sum(widths[c] for c in range(6) if c not in keep)
@@ -203,18 +204,18 @@ def pos_invoice_pdf(sale: dict, items: list[dict], tenders: list[dict], business
     rows=[]
     for item in items:
         rows.append([str(item.get("description") or "Item"),str(item.get("quantity") or 1),
-                     "₹{:,.2f}".format(float(item.get("unit_price") or 0)),
-                     "₹{:,.2f}".format(float(item.get("discount_amount") or 0)),
-                     "₹{:,.2f}".format(float(item.get("tax_amount") or 0)),
-                     "₹{:,.2f}".format(float(item.get("line_total") or 0))])
-    totals=[("Subtotal","₹{:,.2f}".format(float(sale.get("subtotal") or 0)),False)]
+                     _money(float(item.get("unit_price") or 0)),
+                     _money(float(item.get("discount_amount") or 0)),
+                     _money(float(item.get("tax_amount") or 0)),
+                     _money(float(item.get("line_total") or 0))])
+    totals=[("Subtotal",_money(float(sale.get("subtotal") or 0)),False)]
     if float(sale.get("discount") or 0) > 0:
-        totals.append(("Discount","− ₹{:,.2f}".format(float(sale["discount"])),False))
+        totals.append(("Discount","− " + _money(float(sale["discount"])),False))
     if float(sale.get("tax_amount") or 0) > 0:
-        totals.append((f"Tax ({float(sale.get('tax_rate') or 0):g}%)","₹{:,.2f}".format(float(sale["tax_amount"])),False))
+        totals.append((f"Tax ({float(sale.get('tax_rate') or 0):g}%)",_money(float(sale["tax_amount"])),False))
     if float(sale.get("tip_amount") or 0) > 0:
-        totals.append(("Tip / gratuity","₹{:,.2f}".format(float(sale["tip_amount"])),False))
-    totals.append(("TOTAL PAID","₹{:,.2f}".format(float(sale.get("total") or 0)),True))
+        totals.append(("Tip / gratuity",_money(float(sale["tip_amount"])),False))
+    totals.append(("TOTAL PAID",_money(float(sale.get("total") or 0)),True))
     return _branded_receipt_pdf(
         business=business,title="Tax invoice" if float(sale.get("tax_amount") or 0) > 0 else "Invoice",number=sale.get("invoice_number") or f"INV-{sale['id']:06d}",
         issued=str(sale.get("created_at") or "")[:16].replace("T"," "),
@@ -232,14 +233,14 @@ def plan_receipt_pdf(p: dict, business: str) -> bytes:
     """Branded receipt for a paid membership purchase or top-up."""
     topup = p.get("receipt_kind") == "topup"
     amount_label = "Top-up amount" if topup else "Purchased amount"
-    unit = "hours" if p.get("plan_type") == "hours" else "₹ wallet"
+    unit = "hours" if p.get("plan_type") == "hours" else f"{_sym()} wallet"
     quantity = "{:,.2f} {}".format(float(p.get("purchased_amount") or p.get("amount") or 0),
-                                   "hrs" if p.get("plan_type") == "hours" else "₹")
+                                   "hrs" if p.get("plan_type") == "hours" else f"{_sym()}")
     details=[("Membership",p.get("name") or "Membership plan"),("Plan type",unit.title()),
              (amount_label,quantity)]
     if not topup:
         details.append(("Balance remaining","{:,.2f} {}".format(float(p.get("balance") or 0),
-                                                                "hrs" if p.get("plan_type") == "hours" else "₹")))
+                                                                "hrs" if p.get("plan_type") == "hours" else f"{_sym()}")))
     details += [("Valid until",str(p.get("expires_on") or "No expiry")[:10]),
                 ("Payment method",str(p.get("payment_method") or "—").replace("_"," ").title())]
     if p.get("note"): details.append(("Note",p["note"]))
@@ -252,7 +253,7 @@ def plan_receipt_pdf(p: dict, business: str) -> bytes:
         address=p.get("spa_address") or "",gstin=p.get("gstin") or "",
         logo_data_url=p.get("logo_data_url") or "",
         details=[("Contact",p.get("contact_phone") or "—"),("Email",p.get("contact_email") or "—"),*details],
-        totals=[("TOTAL AMOUNT RECEIVED","₹{:,.2f}".format(paid),True)],
+        totals=[("TOTAL AMOUNT RECEIVED",_money(paid),True)],
         payments=[(str(p.get("payment_method") or "—").replace("_"," ").title(),"",paid)],
         note="This receipt confirms payment for the membership transaction shown above."
     )
@@ -464,12 +465,12 @@ def amt(v) -> str:
 
 def payslip_pdf(p: dict, business: str, generated_by: str = "") -> bytes:
     d = _Pdf(business, "Payslip", period_label(p["month"]), p["therapist"], generated_by=generated_by)
-    d.kpis([("Net pay", f"₹{amt(p['net_pay'])}"), ("Fixed salary", f"₹{amt(p['fixed_salary'])}"),
-            ("Incentive", f"₹{amt(p['incentive'] + p.get('extra_incentive', 0))}"),
+    d.kpis([("Net pay", f"{_sym()}{amt(p['net_pay'])}"), ("Fixed salary", f"{_sym()}{amt(p['fixed_salary'])}"),
+            ("Incentive", f"{_sym()}{amt(p['incentive'] + p.get('extra_incentive', 0))}"),
             ("Services done", str(p["services_count"]))])
     d.heading("Earnings")
-    rows = [["Description", "Amount (₹)"], ["Fixed salary", amt(p["fixed_salary"])],
-            [f"Incentive: {p['incentive_percent']:g}% of ₹{amt(p['service_revenue'])} from {p['services_count']} services",
+    rows = [["Description", f"Amount ({_sym()})"], ["Fixed salary", amt(p["fixed_salary"])],
+            [f"Incentive: {p['incentive_percent']:g}% of {_sym()}{amt(p['service_revenue'])} from {p['services_count']} services",
              amt(p["incentive"])],
             *[[f"Extra incentive, {b['on_date']}" + (f" - {b['note']}" if b.get("note") else ""), amt(b["amount"])]
               for b in p.get("bonuses", [])],
@@ -479,7 +480,7 @@ def payslip_pdf(p: dict, business: str, generated_by: str = "") -> bytes:
     d.table(rows, [400, 123], total=True)
     d.heading("Completed services")
     body = [[str(r["start_at"]).replace("T", " ")[:16], r["customer"], r["service"], amt(r["price"])] for r in p["lines"]]
-    d.table([["Date", "Customer", "Service", "Price (₹)"], *(body or [["-", "-", "-", "-"]])], [110, 160, 170, 83])
+    d.table([["Date", "Customer", "Service", f"Price ({_sym()})"], *(body or [["-", "-", "-", "-"]])], [110, 160, 170, 83])
     t = p.get("therapist_profile") or {}
     acct = t.get("bank_account_number") or ""
     pay_to = [("Account holder", t.get("bank_account_name") or p["therapist"]), ("Bank", t.get("bank_name")),
@@ -500,43 +501,43 @@ def report_pdf(r: dict, business: str, generated_by: str = "") -> bytes:
         filters.append({"plan": "Paid from plan", "unpaid": "Unpaid"}.get(r["method"], METHODS.get(r["method"], r["method"])))
     d = _Pdf(business, "Revenue report", period_label(r.get("month"), r.get("from"), r.get("to")),
              " / ".join(filters) or "All therapists", generated_by=generated_by)
-    tiles = [("Service revenue", f"₹{amt(r['revenue'])}"), ("Product Revenue", f"₹{amt(r.get('retail_sales', 0))}"),
+    tiles = [("Service revenue", f"{_sym()}{amt(r['revenue'])}"), ("Product Revenue", f"{_sym()}{amt(r.get('retail_sales', 0))}"),
              ("Services done", str(r["services_count"])),
              ("Service time", f"{r.get('minutes', 0) // 60} h" + (f" {r.get('minutes', 0) % 60} min" if r.get('minutes', 0) % 60 else ""))]
     if r.get("therapist_id") is None:
         tiles.append(("New customers", str(r["new_customers"])))
     if "plan_sales" in r:
-        tiles += [("Plan sales", f"₹{amt(r['plan_sales'])}"), ("Paid from plans", f"₹{amt(r['paid_by_plan'])}"),
-                  ("Money collected", f"₹{amt(r['collected'])}")]
+        tiles += [("Plan sales", f"{_sym()}{amt(r['plan_sales'])}"), ("Paid from plans", f"{_sym()}{amt(r['paid_by_plan'])}"),
+                  ("Money collected", f"{_sym()}{amt(r['collected'])}")]
     if r.get("expenses") is not None and "expense_lines" in r:
-        tiles.append(("Expenses", f"₹{amt(r['expenses'])}"))
+        tiles.append(("Expenses", f"{_sym()}{amt(r['expenses'])}"))
     if r.get("profit") is not None:
-        tiles += [("Payroll", f"₹{amt(r['payroll'])}"), ("Net profit", f"₹{amt(r['profit'])}")]
+        tiles += [("Payroll", f"{_sym()}{amt(r['payroll'])}"), ("Net profit", f"{_sym()}{amt(r['profit'])}")]
     d.kpis(tiles)
     if r.get("by_method"):
-        parts = [f"{METHODS.get(m['method'], m['method'])} ₹{amt(m['services'] + m['plans'])}" for m in r["by_method"]]
+        parts = [f"{METHODS.get(m['method'], m['method'])} {_sym()}{amt(m['services'] + m['plans'])}" for m in r["by_method"]]
         total = sum(m["services"] + m["plans"] for m in r["by_method"])
-        d.text("Received by source: " + "  &middot;  ".join(parts) + f"  &middot;  <b>Total ₹{amt(total)}</b>", muted=True)
+        d.text("Received by source: " + "  &middot;  ".join(parts) + f"  &middot;  <b>Total {_sym()}{amt(total)}</b>", muted=True)
     if "plan_sales" in r:
         d.text("Money collected = service revenue - services paid from prepaid plans + plan sales. "
                "Net profit = money collected - payroll - expenses.", muted=True)
 
     if r.get("by_method"):
         d.heading("By payment method")
-        rows = [["Method", "Services (₹)", "Plans (₹)", "Expenses (₹)", "Net (₹)"]]
+        rows = [["Method", f"Services ({_sym()})", f"Plans ({_sym()})", f"Expenses ({_sym()})", f"Net ({_sym()})"]]
         rows += [[METHODS.get(m["method"], m["method"]), amt(m["services"]), amt(m["plans"]), amt(m["expenses"]), amt(m["net"])]
                  for m in r["by_method"]]
         d.table(rows, [143, 95, 95, 95, 95], numeric=4)
 
     d.heading("By service")
-    rows = [["Service", "Done", "Minutes", "Revenue (₹)"]]
+    rows = [["Service", "Done", "Minutes", f"Revenue ({_sym()})"]]
     rows += [[x["service"], x["count"], x.get("minutes", ""), amt(x["revenue"])] for x in r["by_service"]]
     rows.append(["Total", r["services_count"], r.get("minutes", ""), amt(r["revenue"])])
     d.table(rows, [283, 70, 80, 90], numeric=3, total=True)
 
     if "product_lines" in r:
         d.heading("Product sales")
-        rows = [["Product", "Quantity", "Product Revenue (₹)", "Cost (₹)", "Gross margin (₹)"]]
+        rows = [["Product", "Quantity", f"Product Revenue ({_sym()})", f"Cost ({_sym()})", f"Gross margin ({_sym()})"]]
         rows += [[x["product"], x["quantity"], amt(x["revenue"]), amt(x["cost"]), amt(x["gross_margin"])]
                  for x in r["product_lines"]] or [["-", "-", "-", "-", "-"]]
         rows.append(["Total", sum(float(x["quantity"]) for x in r["product_lines"]),
@@ -545,7 +546,7 @@ def report_pdf(r: dict, business: str, generated_by: str = "") -> bytes:
         d.table(rows, [185, 65, 100, 85, 100], numeric=4, total=True)
 
     d.heading("By therapist")
-    rows, bold = [["Therapist / service", "Done", "Minutes", "Amount (₹)"]], []
+    rows, bold = [["Therapist / service", "Done", "Minutes", f"Amount ({_sym()})"]], []
     for t in r["by_therapist"]:
         bold.append(len(rows))
         rows.append([t["therapist"], t["count"], t.get("minutes", ""), amt(t["revenue"])])
@@ -555,7 +556,7 @@ def report_pdf(r: dict, business: str, generated_by: str = "") -> bytes:
     d.table(rows, [283, 70, 80, 90], numeric=3, bold_rows=bold)
 
     d.heading(f"Services done ({len(r['lines'])})")
-    rows = [["Date", "Customer", "Service", "Therapist", "Min", "Paid via", "Price (₹)"]]
+    rows = [["Date", "Customer", "Service", "Therapist", "Min", "Paid via", f"Price ({_sym()})"]]
     rows += [[str(x["start_at"]).replace("T", " ")[:16], x["customer"], x["service"], x["therapist"],
               x.get("duration_min", ""), {"plan": "Plan", "unpaid": "Unpaid"}.get(x.get("paid_via"), ", ".join(METHODS.get(m, m) for m in (x.get("paid_via") or "").split(",") if m)), amt(x["price"])] for x in r["lines"]] or [["-"] * 7]
     rows.append(["Total", "", "", "", r.get("minutes", ""), "", amt(r["revenue"])])
@@ -563,7 +564,7 @@ def report_pdf(r: dict, business: str, generated_by: str = "") -> bytes:
 
     if r.get("expense_lines"):
         d.heading("Expenses")
-        rows = [["Date", "Category", "Item", "Type", "Paid via", "Amount (₹)"]]
+        rows = [["Date", "Category", "Item", "Type", "Paid via", f"Amount ({_sym()})"]]
         rows += [[str(x["on_date"]), x["category"], x.get("name") or "", x["kind"].title(),
                   METHODS.get(x.get("payment_method"), "-"), amt(x["amount"])] for x in r["expense_lines"]]
         rows.append(["Total", "", "", "", "", amt(r["expenses"])])
@@ -571,7 +572,7 @@ def report_pdf(r: dict, business: str, generated_by: str = "") -> bytes:
 
     if r.get("plan_lines"):
         d.heading("Prepaid plan sales")
-        rows = [["Date", "Customer", "Plan", "Kind", "Amount", "Via", "Paid (₹)"]]
+        rows = [["Date", "Customer", "Plan", "Kind", "Amount", "Via", f"Paid ({_sym()})"]]
         rows += [[str(x["at"])[:16], x["customer"], x["plan"], "Top-up" if x["kind"] == "topup" else "New",
                   f"{float(x['amount']):g} {'hrs' if x['plan_type'] == 'hours' else 'Rs'}",
                   METHODS.get(x.get("payment_method"), x.get("payment_method") or "-"), amt(x["price_paid"])]
@@ -624,8 +625,8 @@ def receipt_pdf(p: dict, refunds: list, business: str) -> bytes:
     discount_note = ""
     if visit_discount:
         pct = f" ({float(p['discount_value']):g}%)" if p.get("discount_type") == "percent" and p.get("discount_value") else ""
-        discount_note = (f"<br/><font color='#777777' size='6.5'>List price ₹{service_base + visit_discount:,.2f} − "
-                         f"discount ₹{visit_discount:,.2f}{pct}</font>")
+        discount_note = (f"<br/><font color='#777777' size='6.5'>List price {_sym()}{service_base + visit_discount:,.2f} − "
+                         f"discount {_sym()}{visit_discount:,.2f}{pct}</font>")
     W = 354
 
     def style(name, **kw):
@@ -758,16 +759,16 @@ def settlement_pdf(r: dict, lines: list, business: str, generated_by: str = "") 
     """The day's cash-up: totals by payment method, refunds, net, and every payment."""
     day = dt.date.fromisoformat(str(r["date"])[:10])
     d = _Pdf(business, "Daily settlement", day.strftime("%d %b %Y"), generated_by=generated_by)
-    d.kpis([("Collected", f"₹{amt(r['gross'])}"), ("Refunds", f"₹{amt(r['refunds'])}"), ("Net", f"₹{amt(r['net'])}"),
+    d.kpis([("Collected", f"{_sym()}{amt(r['gross'])}"), ("Refunds", f"{_sym()}{amt(r['refunds'])}"), ("Net", f"{_sym()}{amt(r['net'])}"),
             ("Payments", str(sum(m["count"] for m in r["methods"])))])
     d.heading("By payment method")
-    rows = [["Method", "Payments", "Collected (₹)", "Refunds (₹)", "Net (₹)"]]
+    rows = [["Method", "Payments", f"Collected ({_sym()})", f"Refunds ({_sym()})", f"Net ({_sym()})"]]
     rows += [[METHODS.get(m["method"], m["method"]), m["count"], amt(m["gross"]), amt(m["refunds"]), amt(m["gross"] - m["refunds"])]
              for m in r["methods"]] or [["-", "-", "-", "-", "-"]]
     rows.append(["Total", sum(m["count"] for m in r["methods"]), amt(r["gross"]), amt(r["refunds"]), amt(r["net"])])
     d.table(rows, [143, 80, 100, 100, 100], numeric=4, total=True)
     d.heading("Payments")
-    pr = [["Time", "Receipt", "Customer", "Service", "Method", "Amount (₹)"]]
+    pr = [["Time", "Receipt", "Customer", "Service", "Method", f"Amount ({_sym()})"]]
     pr += [[str(x["received_at"]).replace("T", " ")[11:16], f"SP-{x['id']:06d}", x["customer"], x["service"],
             METHODS.get(x["method"], x["method"]), amt(x["amount"])] for x in lines] or [["-"] * 6]
     d.table(pr, [45, 70, 130, 130, 68, 80])

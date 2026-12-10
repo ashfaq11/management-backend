@@ -395,6 +395,10 @@ class UserUpdate(BaseModel):
     is_active: bool
 
 
+class CurrencyIn(BaseModel):
+    currency: Literal['INR', 'USD', 'EUR', 'GBP', 'AED', 'SAR', 'SGD', 'AUD', 'CAD']
+
+
 class SpaIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
 

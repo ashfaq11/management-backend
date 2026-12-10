@@ -11,6 +11,8 @@ import json
 import os
 
 import httpx
+
+from . import currency
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
@@ -138,7 +140,7 @@ DATA YOU HAVE
 - Never invent, estimate or extrapolate a figure that is not in the snapshot. If something is missing,
   say plainly it is not in the summary and name the screen that has it (see SCREENS).
 - Do the arithmetic yourself from the snapshot (totals, differences, averages, percentages) and show
-  the formula briefly when it is not obvious. Round money to the rupee.
+  the formula briefly when it is not obvious. Round money to whole units.
 
 HOW TO READ THE NUMBERS
 - Appointment value (price of bookings) is NOT money collected. Collections = payments received.
@@ -148,10 +150,10 @@ HOW TO READ THE NUMBERS
 - A null or 0 can mean "nothing yet today" — early in the day say so instead of calling it a problem.
 
 HOW TO ANSWER
-- Lead with the direct answer in one sentence, with the key number in bold (e.g. **₹12,450**).
+- Lead with the direct answer in one sentence, with the key number in bold (e.g. **{CUR}12,450**).
 - Then at most 3-5 short bullets: the supporting numbers, and one practical next step when useful
   (e.g. remind customers with low membership balance, restock low-stock items, chase pending dues).
-- Indian formatting: ₹ with Indian digit grouping (₹1,23,456), dates like 5 Dec 2026, times in IST.
+- Money: always use the business currency symbol {CUR}{GROUPING}; dates like 5 Dec 2026, times in IST.
 - Reply in the user's language and script (English, Hindi, Kannada, Telugu, Urdu...). Keep it short;
   no tables unless asked; no preamble like "Based on the data provided".
 - Say "the business" or use its name, never assume it is a spa.
@@ -180,7 +182,8 @@ def answer_question(*, key: str, question: str, history: list[AskTurn], context:
     contents.append({"role": "user", "parts": [{"text": question.strip()}]})
     payload = {
         "systemInstruction": {"parts": [{"text":
-            SYSTEM_PROMPT
+            SYSTEM_PROMPT.replace("{CUR}", currency.sym())
+                         .replace("{GROUPING}", " with Indian digit grouping (1,23,456)" if currency.code() == "INR" else " with standard grouping (123,456)")
         }]},
         "contents": contents,
         "generationConfig": {"temperature": 0.2, "maxOutputTokens": 1500},

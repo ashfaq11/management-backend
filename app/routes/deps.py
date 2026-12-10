@@ -14,7 +14,7 @@ def build(ctx) -> APIRouter:
         """The caller, with `spa` = the spa they are working in: their own for admin/staff; for a superadmin the
         one chosen with the X-Spa-Id header (None when none is chosen). A deactivated spa signs its users out."""
         tok = authorization[7:] if authorization.lower().startswith("bearer ") else ""
-        u = db.one("""SELECT u.id,u.username,u.role,u.spa_id,p.name AS spa_name, p.plan_end, p.is_trial,
+        u = db.one("""SELECT u.id,u.username,u.role,u.spa_id,p.name AS spa_name, p.currency, p.plan_end, p.is_trial,
                              (p.plan_end IS NOT NULL AND p.plan_end < CURRENT_DATE) AS spa_expired FROM sessions s
                       JOIN users u ON u.id=s.user_id LEFT JOIN spas p ON p.id=u.spa_id
                       WHERE s.token_hash=%s AND s.expires_at>now() AND u.is_active
@@ -28,10 +28,10 @@ def build(ctx) -> APIRouter:
                (security.fingerprint(tok),))
         u["spa"] = u["spa_id"]
         if u["role"] == "superadmin" and x_spa_id is not None:
-            p = db.one("SELECT id,name FROM spas WHERE id=%s", (x_spa_id,))
+            p = db.one("SELECT id,name,currency FROM spas WHERE id=%s", (x_spa_id,))
             if not p:
                 raise HTTPException(404, "Business not found")
-            u["spa"], u["spa_name"] = p["id"], p["name"]
+            u["spa"], u["spa_name"], u["currency"] = p["id"], p["name"], p["currency"]
         request.state.audit_user = {k: u.get(k) for k in ("id", "username", "role", "spa")}
         return u
 
