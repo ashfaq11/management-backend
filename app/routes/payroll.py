@@ -79,7 +79,7 @@ def build(ctx) -> APIRouter:
     def payslip_pdf(tid: int, month: str, u=Depends(admin)):
         p = payslip_for(tid, month, u["spa"])
         name = re.sub(r"[^A-Za-z0-9_-]", "_", p["therapist"])
-        return Response(payroll.payslip_pdf(p, u["spa_name"]), media_type="application/pdf",
+        return Response(payroll.payslip_pdf(p, u["spa_name"], u.get("username", "")), media_type="application/pdf",
                         headers={"Content-Disposition":
                                  f'attachment; filename="{payroll.file_name(u["spa_name"], "Payslip", name, month)}.pdf"'})
 

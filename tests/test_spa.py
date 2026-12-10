@@ -970,7 +970,7 @@ class TestPlanRevenue(Base):
         wb = openpyxl.load_workbook(io.BytesIO(x.content))
         self.assertEqual(wb.sheetnames[:3], ["Summary", "Services done", "By therapist"])
         self.assertIn("Plan sales", wb.sheetnames)
-        self.assertEqual(wb["Plan sales"].max_row, 5)
+        self.assertEqual(wb["Plan sales"].max_row, 10)  # branded header block + column row + 3 plan lines
 
 
 class TestExpenses(Base):
