@@ -147,15 +147,16 @@ def _branded_receipt_pdf(*, business: str, title: str, number: str, issued: str,
     story += [info_table, Spacer(1, 12)]
     if items:
         story.append(Paragraph("ITEMS & SERVICES", st("unified_items_heading",fontName="Inter-Bold",fontSize=8,leading=10)))
-        data = [[Paragraph(x, st("unified_th",fontName="Inter-SemiBold",fontSize=6.5,textColor=colors.white)) for x in
-                 ("DESCRIPTION","QTY","RATE","DISCOUNT","TAX","AMOUNT")]]
+        # Discount and tax columns appear only when some line actually has a discount or tax.
+        def _blank(v): return str(v).replace("₹","").replace(",","").replace("−","").strip() in ("", "—", "-", "0", "0.00")
+        heads, widths = ["DESCRIPTION","QTY","RATE","DISCOUNT","TAX","AMOUNT"], [128,28,54,48,46,55]
+        keep = [c for c in range(6) if c not in (3, 4) or not all(_blank(it[c]) for it in items)]
+        spare = sum(widths[c] for c in range(6) if c not in keep)
+        widths = [widths[c] + (spare if c == 0 else 0) for c in keep]
+        data = [[Paragraph(heads[c], st("unified_th",fontName="Inter-SemiBold",fontSize=6.5,textColor=colors.white)) for c in keep]]
         for item in items:
-            data.append([
-                Paragraph(safe(item[0]), small), Paragraph(safe(item[1]), right),
-                Paragraph(safe(item[2]), right), Paragraph(safe(item[3]), right),
-                Paragraph(safe(item[4]), right), Paragraph(safe(item[5]), right)
-            ])
-        tbl=Table(data,colWidths=[128,28,54,48,46,55],repeatRows=1)
+            data.append([Paragraph(safe(item[c]), small if c == 0 else right) for c in keep])
+        tbl=Table(data,colWidths=widths,repeatRows=1)
         tbl.setStyle(TableStyle([
             ("BACKGROUND",(0,0),(-1,0),colors.HexColor("#17212b")),
             ("VALIGN",(0,0),(-1,-1),"MIDDLE"),("LEFTPADDING",(0,0),(-1,-1),5),
@@ -242,13 +243,16 @@ def pos_invoice_pdf(sale: dict, items: list[dict], tenders: list[dict], business
                      "₹{:,.2f}".format(float(item.get("discount_amount") or 0)),
                      "₹{:,.2f}".format(float(item.get("tax_amount") or 0)),
                      "₹{:,.2f}".format(float(item.get("line_total") or 0))])
-    totals=[("Subtotal","₹{:,.2f}".format(float(sale.get("subtotal") or 0)),False),
-            ("Discount","− ₹{:,.2f}".format(float(sale.get("discount") or 0)),False),
-            (f"Tax ({float(sale.get('tax_rate') or 0):g}%)","₹{:,.2f}".format(float(sale.get("tax_amount") or 0)),False),
-            ("Tip / gratuity","₹{:,.2f}".format(float(sale.get("tip_amount") or 0)),False),
-            ("TOTAL PAID","₹{:,.2f}".format(float(sale.get("total") or 0)),True)]
+    totals=[("Subtotal","₹{:,.2f}".format(float(sale.get("subtotal") or 0)),False)]
+    if float(sale.get("discount") or 0) > 0:
+        totals.append(("Discount","− ₹{:,.2f}".format(float(sale["discount"])),False))
+    if float(sale.get("tax_amount") or 0) > 0:
+        totals.append((f"Tax ({float(sale.get('tax_rate') or 0):g}%)","₹{:,.2f}".format(float(sale["tax_amount"])),False))
+    if float(sale.get("tip_amount") or 0) > 0:
+        totals.append(("Tip / gratuity","₹{:,.2f}".format(float(sale["tip_amount"])),False))
+    totals.append(("TOTAL PAID","₹{:,.2f}".format(float(sale.get("total") or 0)),True))
     return _branded_receipt_pdf(
-        business=business,title="Tax invoice",number=sale.get("invoice_number") or f"INV-{sale['id']:06d}",
+        business=business,title="Tax invoice" if float(sale.get("tax_amount") or 0) > 0 else "Invoice",number=sale.get("invoice_number") or f"INV-{sale['id']:06d}",
         issued=str(sale.get("created_at") or "")[:16].replace("T"," "),
         customer=sale.get("customer") or "Walk-in customer",phone=sale.get("phone") or "",
         address=sale.get("spa_address") or "",gstin=sale.get("gstin") or "",
@@ -734,7 +738,11 @@ def receipt_pdf(p: dict, refunds: list, business: str) -> bytes:
         desc = "Refund" + (f" · {e(refund.get('reason') or '')}" if refund.get("reason") else "")
         rows.append([Paragraph(str(idx), body), Paragraph(desc, body), Paragraph("1", right), Paragraph("—", right), Paragraph("—", right),
                      Paragraph("− " + money(float(refund["amount"])), right)])
-    table = Table(rows, colWidths=[20, 157, 35, 47, 35, 60], repeatRows=1)
+    widths = [20, 157, 35, 47, 35, 60]
+    if not (p.get("tax_applied") and tax_paid):  # no tax on this visit: leave the TAX column out
+        rows = [r[:4] + r[5:] for r in rows]
+        widths = [20, 192, 35, 47, 60]
+    table = Table(rows, colWidths=widths, repeatRows=1)
     table.setStyle(TableStyle([
         ("BACKGROUND",(0,0),(-1,0),BLACK),("TEXTCOLOR",(0,0),(-1,0),colors.white),
         ("VALIGN",(0,0),(-1,-1),"MIDDLE"),("LEFTPADDING",(0,0),(-1,-1),5),
