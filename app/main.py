@@ -10,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from . import security
 from .audit import AuditMiddleware
+from .currency import CurrencyMiddleware
 from .db import Database, default_dsn
 from .headers import SecurityHeaders
 from .routes import (
@@ -100,6 +101,7 @@ def create_app(dsn: Optional[str] = None, schema: Optional[str] = None) -> FastA
         return JSONResponse(status_code=500, content={"detail": f"Server error: {type(exc).__name__}" + (f" - {msg}" if msg else "")
                                                       + ". Please report this if it keeps happening."})
 
+    app.add_middleware(CurrencyMiddleware, db=db)
     app.add_middleware(AuditMiddleware, db=db)
     app.add_middleware(SecurityHeaders)
     app.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=["*"],

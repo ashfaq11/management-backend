@@ -1448,6 +1448,28 @@ class TestPhaseWorkflows(Base):
         self.assertEqual(r.status_code, 403)
 
 
+class TestCurrency(Base):
+    def test_admin_sets_currency_and_errors_and_receipts_follow_it(self):
+        self.assertEqual(self.c.get("/api/spa/currency", headers=self.h).json()["currency"], "INR")
+        self.assertEqual(self.c.get("/api/auth/me", headers=self.h).json()["currency"], "INR")
+        r = self.c.put("/api/spa/currency", json={"currency": "XYZ"}, headers=self.h)
+        self.assertEqual(r.status_code, 422)
+        r = self.c.put("/api/spa/currency", json={"currency": "USD"}, headers=self.h)
+        self.assertEqual(r.json()["currency"], "USD", r.text)
+        self.assertEqual(self.c.get("/api/auth/me", headers=self.h).json()["currency"], "USD")
+        therapist, service, customer = self.seed()
+        created = self.post("/api/appointments", customer_id=customer, therapist_id=therapist, service_id=service,
+                            start_at="2026-11-21T10:00", complete_now=True, collect_amount=100, collect_method="cash")
+        self.assertEqual(created.status_code, 201, created.text)
+        over = self.c.post(f"/api/appointments/{created.json()['id']}/payments",
+                           json={"amount": 999999, "method": "cash"}, headers=self.h)
+        self.assertEqual(over.status_code, 409)
+        self.assertIn("$", over.json()["detail"])
+        receipt = self.c.get(f"/api/payments/{created.json()['payment']['id']}/receipt", headers=self.h)
+        self.assertEqual(receipt.status_code, 200, receipt.text)
+        self.c.put("/api/spa/currency", json={"currency": "INR"}, headers=self.h)
+
+
 class TestAppointmentTax(Base):
     def test_tax_is_optional_and_included_in_direct_payment_balance(self):
         therapist, service, customer = self.seed()

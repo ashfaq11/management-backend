@@ -4,7 +4,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
 
-from .. import payroll
+from .. import currency, payroll
 from ..idempotency import begin as begin_idempotency
 from ..idempotency import finish as finish_idempotency
 from ..schemas import PaymentIn, RefundIn
@@ -31,7 +31,7 @@ def build(ctx) -> APIRouter:
                 raise HTTPException(409, "Payments cannot be collected for a cancelled or no-show appointment")
             due = payment_due(t, a, u["spa"])
             if float(b.amount) - due > 0.005:
-                raise HTTPException(409, f"Payment exceeds the outstanding balance of Rs {due:.2f}")
+                raise HTTPException(409, f"Payment exceeds the outstanding balance of {currency.sym()}{due:.2f}")
             pid = t.insert("""INSERT INTO payments(spa_id,appointment_id,customer_id,amount,method,reference,note,received_by)
                               VALUES(%s,%s,%s,%s,%s,%s,%s,%s)""",
                            (u["spa"], aid, a["customer_id"], b.amount, b.method,
@@ -90,7 +90,7 @@ def build(ctx) -> APIRouter:
                              (pid, u["spa"]))["total"]
             remaining = round(float(p["amount"])-float(refunded), 2)
             if float(b.amount) - remaining > 0.005:
-                raise HTTPException(409, f"Refund exceeds the refundable balance of Rs {remaining:.2f}")
+                raise HTTPException(409, f"Refund exceeds the refundable balance of {currency.sym()}{remaining:.2f}")
             rid = t.insert("""INSERT INTO payment_refunds(spa_id,payment_id,amount,reason,refunded_by)
                               VALUES(%s,%s,%s,%s,%s)""",
                            (u["spa"], pid, b.amount, (b.reason or "").strip() or None, u["id"]))

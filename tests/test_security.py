@@ -63,7 +63,9 @@ class TestMigrationFiles(unittest.TestCase):
         self.assertEqual(nums, sorted(nums), "migrations must apply in numeric order")
         dupes = {n for n in nums if nums.count(n) > 1}
         self.assertEqual(dupes - self.LEGACY_DUPLICATES, set(), "new migrations need a unique number")
-        self.assertEqual([f.name for f in files][-1][:4], "1000", "1000_* must sort after the legacy 999_ask_ai")
+        names = [f.name for f in files]
+        self.assertGreater(names.index(next(n for n in names if n.startswith("1000_"))),
+                           names.index("999_ask_ai.sql"), "1000_* must sort after the legacy 999_ask_ai")
 
 
 @unittest.skipUnless(DSN, "set TEST_PG_DSN to run the tests against a Postgres database")

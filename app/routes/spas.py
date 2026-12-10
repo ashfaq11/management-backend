@@ -6,9 +6,10 @@ import re
 from fastapi import APIRouter, Depends, HTTPException
 from psycopg import errors as pgerr
 
-from .. import security
+from .. import currency, security
 from ..schemas import (
     PROFILE,
+    CurrencyIn,
     SpaCreate,
     SpaLogoUpdate,
     SpaProfile,
@@ -115,6 +116,18 @@ def build(ctx) -> APIRouter:
         """Admin (or superadmin inside a spa): the spa's audit details."""
         db.run(f"UPDATE spas SET {', '.join(k + '=%s' for k in PROFILE)} WHERE id=%s", (*profile_values(b), u["spa"]))
         return get_spa_profile(u)
+
+    @router.get("/api/spa/currency")
+    def get_spa_currency(u=Depends(member)):
+        r = db.one("SELECT currency FROM spas WHERE id=%s", (u["spa"],))
+        return {"currency": (r or {}).get("currency") or "INR", "choices": list(currency.SYMBOLS)}
+
+    @router.put("/api/spa/currency")
+    def set_spa_currency(b: CurrencyIn, u=Depends(admin)):
+        """Admin: the currency this business shows amounts in. Display only: amounts are not converted."""
+        db.run("UPDATE spas SET currency=%s WHERE id=%s", (b.currency, u["spa"]))
+        currency.changed()
+        return get_spa_currency(u)
 
     @router.get("/api/spa/receipt-details")
     def get_spa_receipt_details(u=Depends(member)):

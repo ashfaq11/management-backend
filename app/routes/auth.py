@@ -41,9 +41,9 @@ def build(ctx) -> APIRouter:
         db.run("UPDATE users SET last_login_at=now(), login_count=login_count+1 WHERE id=%s", (u["id"],))
         db.run("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(%s,%s,now()+make_interval(hours=>%s))",
                (security.fingerprint(tok), u["id"], SESSION_HOURS))
-        spa = db.one("SELECT name FROM spas WHERE id=%s", (u["spa_id"],)) if u["spa_id"] else None
+        spa = db.one("SELECT name, currency FROM spas WHERE id=%s", (u["spa_id"],)) if u["spa_id"] else None
         return {"token": tok, "username": u["username"], "role": u["role"], "spa_id": u["spa_id"],
-                "spa_name": spa["name"] if spa else None}
+                "spa_name": spa["name"] if spa else None, "currency": spa["currency"] if spa else "INR"}
 
     @router.get("/api/platform/contact")
     def platform_contact():

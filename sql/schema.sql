@@ -1139,6 +1139,12 @@ COMMENT ON COLUMN support_tickets.created_at IS 'When the ticket was opened.';
 COMMENT ON COLUMN support_tickets.updated_at IS 'When the ticket last changed.';
 COMMENT ON COLUMN support_tickets.resolved_at IS 'When the ticket was resolved; empty while it is open.';
 
+-- ======== 1001_spa_currency.sql ========
+-- Each business chooses the currency its screens, receipts and reports show. Existing businesses stay on INR.
+ALTER TABLE spas ADD COLUMN IF NOT EXISTS currency TEXT NOT NULL DEFAULT 'INR'
+    CHECK (currency IN ('INR','USD','EUR','GBP','AED','SAR','SGD','AUD','CAD'));
+COMMENT ON COLUMN spas.currency IS 'ISO code of the currency the business shows amounts in (display only; no conversion).';
+
 -- ======== migration bookkeeping (same table app/migrate.py uses) ========
 CREATE TABLE IF NOT EXISTS schema_migrations(
   version TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now(), checksum TEXT);
@@ -1182,5 +1188,6 @@ INSERT INTO schema_migrations(version) VALUES
   ('037_financial_audit_triggers.sql'),
   ('038_login_throttle_and_idle_sessions.sql'),
   ('999_ask_ai.sql'),
-  ('1000_missing_comments.sql')
+  ('1000_missing_comments.sql'),
+  ('1001_spa_currency.sql')
 ON CONFLICT DO NOTHING;

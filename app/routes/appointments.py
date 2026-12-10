@@ -3,6 +3,7 @@ import datetime as dt
 from decimal import Decimal
 from typing import Optional
 
+from .. import currency
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from psycopg import errors as pgerr
 
@@ -181,7 +182,7 @@ def build(ctx) -> APIRouter:
                 if b.collect_amount is not None:
                     due = payment_due(t, a, u["spa"])
                     if float(b.collect_amount) - due > 0.005:
-                        raise HTTPException(409, f"Payment exceeds the outstanding balance of Rs {due:.2f}")
+                        raise HTTPException(409, f"Payment exceeds the outstanding balance of {currency.sym()}{due:.2f}")
                     pid = t.insert("""INSERT INTO payments(spa_id,appointment_id,customer_id,amount,method,received_by)
                                       VALUES(%s,%s,%s,%s,%s,%s)""",
                                    (u["spa"], aid, b.customer_id, b.collect_amount, b.collect_method, u["id"]))
@@ -367,7 +368,7 @@ def build(ctx) -> APIRouter:
                         raise HTTPException(409, "Choose either a membership deduction or a direct payment, not both")
                     due = payment_due(t, a, u["spa"])
                     if float(b.collect_amount) - due > 0.005:
-                        raise HTTPException(409, f"Payment exceeds the outstanding balance of Rs {due:.2f}")
+                        raise HTTPException(409, f"Payment exceeds the outstanding balance of {currency.sym()}{due:.2f}")
                     pid = t.insert("""INSERT INTO payments(spa_id,appointment_id,customer_id,amount,method,received_by)
                                       VALUES(%s,%s,%s,%s,%s,%s)""",
                                    (u["spa"], aid, a["customer_id"], b.collect_amount, b.collect_method, u["id"]))

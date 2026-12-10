@@ -849,9 +849,11 @@ Each spa (business) using the system. Its admins and staff see only its data; a 
 | `manager_name` | text | yes |  | Manager name. |
 | `manager_phone` | text | yes |  | Manager phone. |
 | `wa_templates` | jsonb | no | `'{}'::jsonb` | WhatsApp message templates set on the Settings page; missing keys use built-in texts. |
+| `currency` | text | no | `'INR'::text` | ISO code of the currency the business shows amounts in (display only; no conversion). |
 
 **Constraints**
 
+- Check `spas_currency_check`: `CHECK ((currency = ANY (ARRAY['INR'::text, 'USD'::text, 'EUR'::text, 'GBP'::text, 'AED'::text, 'SAR'::text, 'SGD'::text, 'AUD'::text, 'CAD'::text])))`
 - Check `spas_name_check`: `CHECK ((length(btrim(name)) > 0))`
 - Check `spas_rooms_check`: `CHECK ((rooms >= 0))`
 - Check `spas_therapist_count_check`: `CHECK ((therapist_count >= 0))`
