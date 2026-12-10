@@ -198,42 +198,6 @@ def _branded_receipt_pdf(*, business: str, title: str, number: str, issued: str,
     return out.getvalue()
 
 
-def receipt_pdf(p: dict, refunds: list, business: str) -> bytes:
-    """Branded, itemised receipt for an appointment payment, including refunds."""
-    received = dt.datetime.fromisoformat(str(p["received_at"]).replace(" ", "T")[:19])
-    appt = dt.datetime.fromisoformat(str(p["start_at"]).replace(" ", "T")[:19])
-    gross = float(p["amount"])
-    service_base = float(p.get("service_price") or gross)
-    invoice_total = service_base + float(p.get("tax_amount") or 0)
-    tax_paid = (gross * float(p.get("tax_amount") or 0) / invoice_total) if invoice_total else 0.0
-    base_paid = gross - tax_paid
-    refunded = sum(float(r["amount"]) for r in refunds)
-    net = gross - refunded
-    items = [[str(p.get("service") or "Service"), "1", f"₹{base_paid:,.2f}", "—",
-              f"₹{tax_paid:,.2f}" if p.get("tax_applied") else "—", f"₹{gross:,.2f}"]]
-    for refund in refunds:
-        items.append(["Refund" + (": " + str(refund.get("reason") or "") if refund.get("reason") else ""),
-                      "1", "—", "—", "—", "− ₹{:,.2f}".format(float(refund["amount"]))])
-    totals = [("Payment received", "₹{:,.2f}".format(gross), False)]
-    if p.get("tax_applied") and tax_paid:
-        totals.append((f"Included tax ({float(p.get('tax_rate') or 0):g}%)", "₹{:,.2f}".format(tax_paid), False))
-    if refunded:
-        totals.append(("Refunds", "− ₹{:,.2f}".format(refunded), False))
-    totals.append(("NET AMOUNT RECEIVED", "₹{:,.2f}".format(net), True))
-    return _branded_receipt_pdf(
-        business=business,title="Payment receipt",number=f"SP-{p['id']:06d}",
-        issued=received.strftime("%d %b %Y, %I:%M %p"),customer=p.get("customer") or "Customer",
-        phone=p.get("phone") or "",address=p.get("spa_address") or "",gstin=p.get("gstin") or "",
-        logo_data_url=p.get("logo_data_url") or "",
-        details=[("Appointment",appt.strftime("%d %b %Y, %I:%M %p")),
-                 ("Service",p.get("service") or "Service"),("Therapist",p.get("therapist") or "—"),
-                 ("Duration",_dur(p.get("duration_min"))),("Payment method",METHODS.get(p.get("method"),p.get("method","—"))),
-                 ("Payment reference",p.get("reference") or "—"),("Contact",p.get("spa_contact_phone") or "—"),
-                 ("Email",p.get("spa_contact_email") or "—")],
-        items=items,totals=totals,note="Computer-generated payment receipt. Please retain it for your records."
-    )
-
-
 def pos_invoice_pdf(sale: dict, items: list[dict], tenders: list[dict], business: str) -> bytes:
     """Branded POS tax invoice using the shared customer receipt design."""
     rows=[]
