@@ -16,13 +16,56 @@ def build(ctx) -> APIRouter:
     check_month = ctx.check_month
     period = ctx.period
 
+    def attendance(spa: int, month: str, therapist_id: Optional[int] = None) -> list[dict]:
+        """Each therapist's shift days in the month (up to today), days away and days present.
+        Shown for information only: absences never reduce pay."""
+        lo, hi = period(month, None, None)
+        rows = db.all("""WITH days AS (
+                              SELECT d::date AS day FROM generate_series(%s::date, LEAST(%s::date - 1, CURRENT_DATE), '1 day') d
+                            ), staff AS (
+                              SELECT t.id, t.spa_id, t.name, t.is_active, t.joined_on FROM therapists t
+                              WHERE t.spa_id=%s AND (%s::int IS NULL OR t.id=%s) AND (t.is_active OR EXISTS (
+                                SELECT 1 FROM appointments ap WHERE ap.spa_id=t.spa_id AND ap.therapist_id=t.id
+                                  AND ap.start_at >= %s AND ap.start_at < %s))
+                            ), sched AS (
+                              SELECT DISTINCT x.therapist_id, days.day FROM days
+                              JOIN therapist_shift_assignments x ON x.day_of_week=EXTRACT(ISODOW FROM days.day)::int-1
+                              JOIN staff st ON st.id=x.therapist_id AND st.spa_id=x.spa_id
+                              JOIN shifts sh ON sh.id=x.shift_id AND sh.spa_id=x.spa_id AND sh.is_active
+                              WHERE x.spa_id=%s AND (st.joined_on IS NULL OR days.day >= st.joined_on)
+                              UNION
+                              SELECT st.id, days.day FROM days CROSS JOIN staff st
+                              WHERE (st.joined_on IS NULL OR days.day >= st.joined_on)
+                                AND NOT EXISTS (SELECT 1 FROM therapist_shift_assignments x
+                                                WHERE x.spa_id=st.spa_id AND x.therapist_id=st.id)
+                            ), attendance AS (
+                              SELECT sc.therapist_id, COUNT(*) AS scheduled,
+                                     COALESCE(SUM(CASE WHEN ab.id IS NULL THEN 0 WHEN ab.half_day THEN 0.5 ELSE 1 END),0) AS away
+                              FROM sched sc LEFT JOIN therapist_absences ab
+                                ON ab.spa_id=%s AND ab.therapist_id=sc.therapist_id
+                               AND ab.on_date=sc.day AND ab.on_date <= CURRENT_DATE GROUP BY sc.therapist_id
+                            )
+                            SELECT st.id AS therapist_id, st.name AS therapist, st.is_active,
+                                   COALESCE(a.scheduled,0) AS scheduled, COALESCE(a.away,0) AS away
+                            FROM staff st LEFT JOIN attendance a ON a.therapist_id=st.id
+                            ORDER BY lower(st.name)""",
+                         (lo, hi, spa, therapist_id, therapist_id, lo, hi, spa, spa))
+        for r in rows:
+            r["scheduled"] = int(r["scheduled"])
+            r["away"] = min(float(r["away"]), float(r["scheduled"]))
+            r["present"] = max(float(r["scheduled"]) - r["away"], 0)
+        return rows
+
     @router.get("/api/reports/incentives")
     def incentives(month: str = Query(...), u=Depends(admin)):
         check_month(month)
         rows = [payroll.compute_payslip(db, t, month) for t in
                 db.all("SELECT * FROM therapists WHERE spa_id=%s AND is_active ORDER BY lower(name)", (u["spa"],))]
+        days = {a["therapist_id"]: a for a in attendance(u["spa"], month)}
         for r in rows:
             r.pop("lines"); r.pop("bonuses")
+            a = days.get(r["therapist_id"]) or {}
+            r["present_days"] = a.get("present", 0); r["shift_days"] = a.get("scheduled", 0); r["away_days"] = a.get("away", 0)
         return {"month": month, "therapists": rows,
                 "total_incentive": round(sum(r["incentive"] + r["extra_incentive"] for r in rows), 2),
                 "total_payroll": round(sum(r["net_pay"] for r in rows), 2)}
@@ -35,6 +78,8 @@ def build(ctx) -> APIRouter:
         p = payroll.compute_payslip(db, t, month)
         p["therapist_profile"] = {k: t.get(k) for k in ("phone", "bank_name", "bank_account_name", "bank_account_number",
                                                           "bank_ifsc", "upi_id")}
+        a = (attendance(spa, month, tid) or [{}])[0]
+        p["attendance"] = {"shift_days": a.get("scheduled", 0), "away_days": a.get("away", 0), "present_days": a.get("present", 0)}
         return p
 
     @router.get("/api/bonuses")
@@ -114,40 +159,7 @@ def build(ctx) -> APIRouter:
         lo, hi = period(month, None, None)
         rows = db.all("""SELECT x.*, t.name AS therapist FROM therapist_absences x JOIN therapists t ON t.id=x.therapist_id
                          WHERE x.spa_id=%s AND x.on_date >= %s AND x.on_date < %s ORDER BY x.on_date, t.name""", (u["spa"], lo, hi))
-        att = db.all("""WITH days AS (
-                              SELECT d::date AS day FROM generate_series(%s::date, LEAST(%s::date - 1, CURRENT_DATE), '1 day') d
-                            ), staff AS (
-                              SELECT t.id, t.spa_id, t.name, t.is_active, t.joined_on FROM therapists t
-                              WHERE t.spa_id=%s AND (t.is_active OR EXISTS (
-                                SELECT 1 FROM appointments ap WHERE ap.spa_id=t.spa_id AND ap.therapist_id=t.id
-                                  AND ap.start_at >= %s AND ap.start_at < %s))
-                            ), sched AS (
-                              SELECT DISTINCT x.therapist_id, days.day FROM days
-                              JOIN therapist_shift_assignments x ON x.day_of_week=EXTRACT(ISODOW FROM days.day)::int-1
-                              JOIN staff st ON st.id=x.therapist_id AND st.spa_id=x.spa_id
-                              JOIN shifts sh ON sh.id=x.shift_id AND sh.spa_id=x.spa_id AND sh.is_active
-                              WHERE x.spa_id=%s AND (st.joined_on IS NULL OR days.day >= st.joined_on)
-                              UNION
-                              SELECT st.id, days.day FROM days CROSS JOIN staff st
-                              WHERE (st.joined_on IS NULL OR days.day >= st.joined_on)
-                                AND NOT EXISTS (SELECT 1 FROM therapist_shift_assignments x
-                                                WHERE x.spa_id=st.spa_id AND x.therapist_id=st.id)
-                            ), attendance AS (
-                              SELECT sc.therapist_id, COUNT(*) AS scheduled,
-                                     COALESCE(SUM(CASE WHEN ab.id IS NULL THEN 0 WHEN ab.half_day THEN 0.5 ELSE 1 END),0) AS away
-                              FROM sched sc LEFT JOIN therapist_absences ab
-                                ON ab.spa_id=%s AND ab.therapist_id=sc.therapist_id
-                               AND ab.on_date=sc.day AND ab.on_date <= CURRENT_DATE GROUP BY sc.therapist_id
-                            )
-                            SELECT st.id AS therapist_id, st.name AS therapist, st.is_active,
-                                   COALESCE(a.scheduled,0) AS scheduled, COALESCE(a.away,0) AS away
-                            FROM staff st LEFT JOIN attendance a ON a.therapist_id=st.id
-                            ORDER BY lower(st.name)""",
-                         (lo, hi, u["spa"], lo, hi, u["spa"], u["spa"]))
-        for r in att:
-            r["scheduled"] = int(r["scheduled"])
-            r["away"] = min(float(r["away"]), float(r["scheduled"]))
-            r["present"] = max(float(r["scheduled"]) - r["away"], 0)
+        att = attendance(u["spa"], month)
         return {"month": month, "absences": rows, "attendance": att}
 
     @router.post("/api/absences", status_code=201)

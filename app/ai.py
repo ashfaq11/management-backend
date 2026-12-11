@@ -11,10 +11,10 @@ import json
 import os
 
 import httpx
-
-from . import currency
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
+
+from . import currency
 
 
 class AiKeyIn(BaseModel):
