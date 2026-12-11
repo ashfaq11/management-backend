@@ -11,6 +11,7 @@ from .security import fingerprint
 SYMBOLS = {"INR": "₹", "USD": "$", "EUR": "€", "GBP": "£", "AED": "AED ", "SAR": "SAR ",
            "SGD": "S$", "AUD": "A$", "CAD": "C$"}
 _code = contextvars.ContextVar("currency", default="INR")
+_extra = contextvars.ContextVar("spa_settings", default={})
 _version = [0]  # bumped when a business changes its currency, so cached lookups refresh at once
 
 
@@ -24,6 +25,14 @@ def code() -> str:
 
 def sym() -> str:
     return SYMBOLS.get(_code.get(), "₹")
+
+
+def tz() -> str:
+    return _extra.get().get("timezone") or "Asia/Kolkata"
+
+
+def tax_label() -> str:
+    return _extra.get().get("tax_label") or "Tax"
 
 
 def money(v) -> str:
@@ -42,17 +51,18 @@ class CurrencyMiddleware:
         hit = self.cache.get(key)
         if hit and hit[1] > time.monotonic() and hit[2] == _version[0]:
             return hit[0]
-        row = self.db.one("""SELECT u.role, p.currency FROM sessions s JOIN users u ON u.id=s.user_id
+        row = self.db.one("""SELECT u.role, p.currency, p.timezone, p.tax_label FROM sessions s JOIN users u ON u.id=s.user_id
                              LEFT JOIN spas p ON p.id=u.spa_id
                              WHERE s.token_hash=%s AND s.expires_at > now()""", (key[0],))
+        if row and row["role"] == "superadmin":
+            row = self.db.one("SELECT currency, timezone, tax_label FROM spas WHERE id=%s",
+                              (int(spa_header),)) if spa_header and spa_header.isdigit() else None
         cur = (row or {}).get("currency") or "INR"
-        if row and row["role"] == "superadmin" and spa_header and spa_header.isdigit():
-            p = self.db.one("SELECT currency FROM spas WHERE id=%s", (int(spa_header),))
-            cur = (p or {}).get("currency") or "INR"
+        extra = {"timezone": (row or {}).get("timezone"), "tax_label": (row or {}).get("tax_label")}
         if len(self.cache) > 5000:
             self.cache.clear()
-        self.cache[key] = (cur, time.monotonic() + self.TTL, _version[0])
-        return cur
+        self.cache[key] = ((cur, extra), time.monotonic() + self.TTL, _version[0])
+        return cur, extra
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http" or not scope["path"].startswith("/api/"):
@@ -64,11 +74,12 @@ class CurrencyMiddleware:
             return await self.app(scope, receive, send)
         from starlette.concurrency import run_in_threadpool
         try:
-            cur = await run_in_threadpool(self._lookup, token, headers.get("x-spa-id"))
+            cur, extra = await run_in_threadpool(self._lookup, token, headers.get("x-spa-id"))
         except Exception:
-            cur = "INR"
-        reset = _code.set(cur)
+            cur, extra = "INR", {}
+        reset, reset2 = _code.set(cur), _extra.set(extra)
         try:
             await self.app(scope, receive, send)
         finally:
             _code.reset(reset)
+            _extra.reset(reset2)

@@ -2,6 +2,7 @@
 import datetime as dt
 import json
 import re
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException
 from psycopg import errors as pgerr
@@ -14,6 +15,7 @@ from ..schemas import (
     SpaLogoUpdate,
     SpaProfile,
     SpaReceiptDetailsUpdate,
+    SpaSettingsIn,
     SpaUpdate,
     profile_values,
 )
@@ -31,7 +33,7 @@ def build(ctx) -> APIRouter:
     def spas(u=Depends(current_user)):
         """Superadmin: every spa with its people and this month's revenue. Others: just their own spa."""
         sql = """SELECT p.id, p.name, p.is_active, p.created_at, p.plan_start, p.plan_end, p.is_trial, p.contact_phone,
-                        p.contact_email, p.address, p.city, p.pincode, p.rooms, p.therapist_count, p.license_number, p.gstin,
+                        p.contact_email, p.address, p.city, p.pincode, p.rooms, p.therapist_count, p.license_number, p.gstin, p.currency,
                         p.owner_name, p.owner_phone, p.manager_name, p.manager_phone,
                         (p.plan_end IS NOT NULL AND p.plan_end < CURRENT_DATE) AS expired,
                         (SELECT COUNT(*) FROM users x WHERE x.spa_id=p.id AND x.role='admin' AND x.is_active) AS admins,
@@ -128,6 +130,26 @@ def build(ctx) -> APIRouter:
         db.run("UPDATE spas SET currency=%s WHERE id=%s", (b.currency, u["spa"]))
         currency.changed()
         return get_spa_currency(u)
+
+    SETTINGS = ("currency", "timezone", "phone_code", "tax_label", "default_tax_rate", "date_format")
+
+    @router.get("/api/spa/settings")
+    def get_spa_settings(u=Depends(member)):
+        r = db.one(f"SELECT {','.join(SETTINGS)} FROM spas WHERE id=%s", (u["spa"],)) or {}
+        r["default_tax_rate"] = float(r.get("default_tax_rate") or 0)
+        return {**r, "currencies": list(currency.SYMBOLS)}
+
+    @router.put("/api/spa/settings")
+    def set_spa_settings(b: SpaSettingsIn, u=Depends(admin)):
+        """Admin: currency, time zone, WhatsApp country code, tax name and default rate, date format."""
+        try:
+            ZoneInfo(b.timezone)
+        except Exception:
+            raise HTTPException(422, "Unknown time zone")
+        db.run(f"UPDATE spas SET {', '.join(k + '=%s' for k in SETTINGS)} WHERE id=%s",
+               (b.currency, b.timezone, b.phone_code, b.tax_label.strip(), b.default_tax_rate, b.date_format, u["spa"]))
+        currency.changed()
+        return get_spa_settings(u)
 
     @router.get("/api/spa/receipt-details")
     def get_spa_receipt_details(u=Depends(member)):
