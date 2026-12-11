@@ -517,6 +517,7 @@ def report_pdf(r: dict, business: str, generated_by: str = "") -> bytes:
         tiles.append(("New customers", str(r["new_customers"])))
     if "plan_sales" in r:
         tiles += [("Plan sales", f"{_sym()}{amt(r['plan_sales'])}"), ("Paid from plans", f"{_sym()}{amt(r['paid_by_plan'])}"),
+                  ("Billed", f"{_sym()}{amt(r.get('billed', r['collected']))}"),
                   ("Money collected", f"{_sym()}{amt(r['collected'])}")]
     if r.get("expenses") is not None and "expense_lines" in r:
         tiles.append(("Expenses", f"{_sym()}{amt(r['expenses'])}"))
@@ -524,19 +525,21 @@ def report_pdf(r: dict, business: str, generated_by: str = "") -> bytes:
         tiles += [("Payroll", f"{_sym()}{amt(r['payroll'])}"), ("Net profit", f"{_sym()}{amt(r['profit'])}")]
     d.kpis(tiles)
     if r.get("by_method"):
-        parts = [f"{METHODS.get(m['method'], m['method'])} {_sym()}{amt(m['services'] + m['plans'])}" for m in r["by_method"]]
-        total = sum(m["services"] + m["plans"] for m in r["by_method"])
+        parts = [f"{METHODS.get(m['method'], m['method'])} {_sym()}{amt(m['services'] + m.get('pos', 0) + m['plans'])}" for m in r["by_method"]]
+        total = sum(m["services"] + m.get("pos", 0) + m["plans"] for m in r["by_method"])
         d.text("Received by source: " + "  &middot;  ".join(parts) + f"  &middot;  <b>Total {_sym()}{amt(total)}</b>", muted=True)
     if "plan_sales" in r:
-        d.text("Money collected = service revenue - services paid from prepaid plans + plan sales. "
-               "Net profit = money collected - payroll - expenses.", muted=True)
+        d.text("Money collected = payments received in the period (appointments and POS) - refunds issued in the period "
+               "+ plans sold outside POS.", muted=True)
+        d.text("Net profit = service revenue - services paid from prepaid plans + plan sales + retail + tips "
+               "- retail cost - payroll - expenses.", muted=True)
 
     if r.get("by_method"):
         d.heading("By payment method")
-        rows = [["Method", f"Services ({_sym()})", f"Plans ({_sym()})", f"Expenses ({_sym()})", f"Net ({_sym()})"]]
-        rows += [[METHODS.get(m["method"], m["method"]), amt(m["services"]), amt(m["plans"]), amt(m["expenses"]), amt(m["net"])]
-                 for m in r["by_method"]]
-        d.table(rows, [143, 95, 95, 95, 95], numeric=4)
+        rows = [["Method", f"Services ({_sym()})", f"POS ({_sym()})", f"Plans ({_sym()})", f"Expenses ({_sym()})", f"Net ({_sym()})"]]
+        rows += [[METHODS.get(m["method"], m["method"]), amt(m["services"]), amt(m.get("pos", 0)), amt(m["plans"]),
+                  amt(m["expenses"]), amt(m["net"])] for m in r["by_method"]]
+        d.table(rows, [103, 80, 80, 80, 80, 80], numeric=5)
 
     d.heading("By service")
     rows = [["Service", "Done", "Minutes", f"Revenue ({_sym()})"]]
@@ -848,7 +851,8 @@ def report_xlsx(r: dict, business: str, generated_by: str = "") -> bytes:
         rows += [["Product Revenue", r.get("retail_sales", 0)], ["Product cost", r.get("retail_cost", 0)],
                  ["Product gross margin", r.get("retail_gross_margin", 0)],
                  ["Plan sales", r["plan_sales"]], ["Services paid from plans", r["paid_by_plan"]],
-                 ["Money collected", r["collected"]]]
+                 ["Billed (revenue - plan-paid + plan sales + retail + tax + tips)", r.get("billed", r["collected"])],
+                 ["Money collected (received - refunds)", r["collected"]]]
     if "expense_lines" in r:
         rows.append(["Expenses", r["expenses"]])
     if r.get("profit") is not None:
@@ -892,9 +896,10 @@ def report_xlsx(r: dict, business: str, generated_by: str = "") -> bytes:
         sheet(wb.create_sheet(), "Expenses", ["Date", "Category", "Item", "Type", "Paid via", "Amount"], ex, money_cols=(6,),
               total=["Total", "", "", "", "", float(r["expenses"])])
     if r.get("by_method"):
-        bm = [[METHODS.get(m["method"], m["method"]), m["services"], m["plans"], m["expenses"], m["net"]] for m in r["by_method"]]
-        sheet(wb.create_sheet(), "By payment method", ["Method", "Services", "Plans", "Expenses", "Net"], bm,
-              money_cols=(2, 3, 4, 5))
+        bm = [[METHODS.get(m["method"], m["method"]), m["services"], m.get("pos", 0), m["plans"], m["expenses"], m["net"]]
+              for m in r["by_method"]]
+        sheet(wb.create_sheet(), "By payment method", ["Method", "Services", "POS", "Plans", "Expenses", "Net"], bm,
+              money_cols=(2, 3, 4, 5, 6))
 
     out = io.BytesIO()
     wb.save(out)

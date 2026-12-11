@@ -1,6 +1,6 @@
 """appointments routes."""
 import datetime as dt
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
@@ -72,7 +72,7 @@ def build(ctx) -> APIRouter:
             tax_rate = b.tax_rate if b.tax_rate is not None else Decimal("0")
             if not apply_tax and tax_rate:
                 raise HTTPException(422, "Set apply_tax=true to charge appointment tax")
-            tax_amount = (Decimal(str(price)) * tax_rate / Decimal("100")).quantize(Decimal("0.01")) if apply_tax else Decimal("0.00")
+            tax_amount = (Decimal(str(price)) * tax_rate / Decimal("100")).quantize(Decimal("0.01"), ROUND_HALF_UP) if apply_tax else Decimal("0.00")
             return t.insert("""INSERT INTO appointments(customer_id,therapist_id,service_id,start_at,duration_min,price,notes,
                                                         spa_id,discount,discount_type,discount_value,tax_applied,tax_rate,tax_amount)
                                VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
@@ -97,6 +97,10 @@ def build(ctx) -> APIRouter:
                                   FROM plan_redemptions r WHERE r.appointment_id=a.id AND r.spa_id=a.spa_id
                                   AND r.reversed_at IS NULL LIMIT 1),0),0) AS balance_due,
                          CASE WHEN a.price+COALESCE(a.tax_amount,0)=0 OR COALESCE(pay.paid_amount,0) >= a.price+COALESCE(a.tax_amount,0)
+                                   OR (COALESCE(pay.paid_amount,0) > 0 AND COALESCE(pay.paid_amount,0)
+                                       + COALESCE((SELECT COALESCE(r.covered,a.price) FROM plan_redemptions r
+                                                   WHERE r.appointment_id=a.id AND r.spa_id=a.spa_id AND r.reversed_at IS NULL
+                                                   LIMIT 1),0) >= a.price+COALESCE(a.tax_amount,0) - 0.005)
                               THEN 'paid'
                               WHEN EXISTS (SELECT 1 FROM plan_redemptions r WHERE r.appointment_id=a.id
                                            AND r.spa_id=a.spa_id AND r.reversed_at IS NULL)
@@ -215,13 +219,15 @@ def build(ctx) -> APIRouter:
             collected = t.one("""SELECT COALESCE(SUM(p.amount-COALESCE((SELECT SUM(r.amount) FROM payment_refunds r
                                   WHERE r.payment_id=p.id AND r.spa_id=p.spa_id),0)),0) AS paid
                                   FROM payments p WHERE p.appointment_id=%s AND p.spa_id=%s""", (aid,u["spa"]))["paid"]
+            if b.customer_id != a["customer_id"] and float(collected) > 0.005:
+                raise HTTPException(409, "Payment has been collected from this customer; refund it before moving the appointment to another customer")
             apply_tax = bool(a.get("tax_applied")) if b.apply_tax is None else b.apply_tax
             if b.apply_tax is False and b.tax_rate not in (None, Decimal("0")):
                 raise HTTPException(422, "A tax rate cannot be supplied when apply_tax=false")
             if b.apply_tax is None and b.tax_rate not in (None, Decimal("0")) and not a.get("tax_applied"):
                 raise HTTPException(422, "Set apply_tax=true to enable appointment tax")
             tax_rate = (Decimal(str(a.get("tax_rate") or 0)) if b.tax_rate is None else b.tax_rate) if apply_tax else Decimal("0")
-            tax_amount = (Decimal(str(price)) * tax_rate / Decimal("100")).quantize(Decimal("0.01")) if apply_tax else Decimal("0.00")
+            tax_amount = (Decimal(str(price)) * tax_rate / Decimal("100")).quantize(Decimal("0.01"), ROUND_HALF_UP) if apply_tax else Decimal("0.00")
             if float(collected) - (float(price) + float(tax_amount)) > 0.005:
                 raise HTTPException(409, "Refund the excess payment before reducing this appointment total")
             try:
@@ -302,7 +308,8 @@ def build(ctx) -> APIRouter:
                     VALUES(%s,%s,%s,%s,%s,%s,%s,%s)""",
                  (plan["id"], a["id"], spa, amount, plan_type, at_booking, covered, by))
         return {"plan_id": plan["id"], "plan_name": plan["name"], "amount": amount, "unit": plan_type,
-                "balance_due": round(float(a["price"]) + float(a.get("tax_amount") or 0) - covered, 2) if covered is not None else 0,
+                "balance_due": round(float(a["price"]) + float(a.get("tax_amount") or 0) - covered, 2) if covered is not None
+                               else round(float(a.get("tax_amount") or 0), 2),
                 "remaining_balance": round(float(plan["balance"]) - amount, 2)}
 
     def reverse_plan(t, aid: int, spa: int) -> None:
