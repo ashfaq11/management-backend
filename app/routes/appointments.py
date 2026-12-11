@@ -26,7 +26,8 @@ def build(ctx) -> APIRouter:
     payment_due = ctx.payment_due
 
     # Double-booking is refused by the database itself (appointments_no_overlap), so it holds even
-    # with several API processes; we only translate that error into a 409.
+    # with several API processes; we only translate that error into a 409. Two bookings racing for one slot can
+    # also meet in a deadlock while PostgreSQL checks that constraint; the one it aborts lost the slot, so it is a 409 too.
     def resolve_slot(t, b: AppointmentIn, spa: int):
         """Validate a booking request; returns (therapist, service, start). Shared by create and edit."""
         try:
@@ -78,7 +79,7 @@ def build(ctx) -> APIRouter:
                                VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
                             (b.customer_id, th["id"], sv["id"], start, b.duration_min or sv["duration_min"],
                              price, b.notes, spa, off, dtype, dval, apply_tax, tax_rate if apply_tax else Decimal("0"), tax_amount))
-        except pgerr.ExclusionViolation:
+        except (pgerr.ExclusionViolation, pgerr.DeadlockDetected):
             raise HTTPException(409, SLOT_TAKEN)
 
     @router.get("/api/appointments")
@@ -190,7 +191,7 @@ def build(ctx) -> APIRouter:
                     payment = {"id": pid, "receipt_number": f"SP-{pid:06d}",
                                "balance_due": round(due - float(b.collect_amount), 2)}
                 return {"id": aid, "plan_deduction": deduction, "membership_id": package_id, "payment": payment}
-        except pgerr.ExclusionViolation:
+        except (pgerr.ExclusionViolation, pgerr.DeadlockDetected):
             raise HTTPException(409, SLOT_TAKEN)
 
     @router.put("/api/appointments/{aid}")
@@ -230,7 +231,7 @@ def build(ctx) -> APIRouter:
                          tax_applied=%s,tax_rate=%s,tax_amount=%s,updated_at=now() WHERE id=%s""",
                       (b.customer_id, th["id"], sv["id"], start, minutes, price, b.notes, off, dtype, dval,
                        apply_tax, tax_rate if apply_tax else Decimal("0"), tax_amount, aid))
-            except pgerr.ExclusionViolation:
+            except (pgerr.ExclusionViolation, pgerr.DeadlockDetected):
                 raise HTTPException(409, SLOT_TAKEN)
             # a membership taken at booking follows the edit: the old amount goes back and the new one is taken,
             # unless staff had typed their own amount (then it is left alone)
@@ -376,7 +377,7 @@ def build(ctx) -> APIRouter:
                     payment = {"id": pid, "receipt_number": f"SP-{pid:06d}",
                                "balance_due": round(due - float(b.collect_amount), 2)}
                 t.run("UPDATE appointments SET status=%s, updated_at=now() WHERE id=%s", (b.status, aid))
-        except pgerr.ExclusionViolation:
+        except (pgerr.ExclusionViolation, pgerr.DeadlockDetected):
             raise HTTPException(409, SLOT_TAKEN)
         return {"id": aid, "status": b.status, "plan_deduction": deduction, "payment": payment}
 
