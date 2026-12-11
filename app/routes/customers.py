@@ -185,7 +185,7 @@ def build(ctx) -> APIRouter:
                         """INSERT INTO appointments(customer_id,therapist_id,service_id,start_at,duration_min,price,notes,spa_id,status)
                            VALUES(%s,%s,%s,%s,%s,%s,%s,%s,'completed')""",
                         (cid, th["id"], sv["id"], start, minutes, price, note, u["spa"])))
-        except pgerr.ExclusionViolation:
+        except (pgerr.ExclusionViolation, pgerr.DeadlockDetected):
             raise HTTPException(409, "One of these past visits overlaps another appointment for the therapist. No visits were saved.")
         return {"created": len(ids), "appointment_ids": ids}
 
