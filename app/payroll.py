@@ -3,12 +3,14 @@
 Incentive = sum of price of the therapist's COMPLETED appointments in the month
 x the therapist's incentive_percent. Prices are snapshotted on the appointment.
 """
-from .currency import money as _money, sym as _sym
 import calendar
 import datetime as dt
 import io
 import re
 from decimal import ROUND_HALF_UP, Decimal
+
+from .currency import money as _money
+from .currency import sym as _sym
 
 Q = Decimal("0.01")
 
@@ -468,6 +470,11 @@ def payslip_pdf(p: dict, business: str, generated_by: str = "") -> bytes:
     d.kpis([("Net pay", f"{_sym()}{amt(p['net_pay'])}"), ("Fixed salary", f"{_sym()}{amt(p['fixed_salary'])}"),
             ("Incentive", f"{_sym()}{amt(p['incentive'] + p.get('extra_incentive', 0))}"),
             ("Services done", str(p["services_count"]))])
+    att = p.get("attendance")
+    if att:  # for information only: days away never change the pay below
+        d.heading("Attendance")
+        d.info([("Days present", f"{att['present_days']:g}"), ("Shift days", f"{att['shift_days']:g}"),
+                ("Days away", f"{att['away_days']:g}")], cols=3)
     d.heading("Earnings")
     rows = [["Description", f"Amount ({_sym()})"], ["Fixed salary", amt(p["fixed_salary"])],
             [f"Incentive: {p['incentive_percent']:g}% of {_sym()}{amt(p['service_revenue'])} from {p['services_count']} services",

@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
 from .. import currency, payroll
 from ..idempotency import begin as begin_idempotency
 from ..idempotency import finish as finish_idempotency
-from ..schemas import PaymentIn, RefundIn
+from ..schemas import PaymentIn, RefundIn, search_terms
 
 
 def build(ctx) -> APIRouter:
@@ -97,6 +97,19 @@ def build(ctx) -> APIRouter:
             result = {"id": rid, "refundable_balance": round(remaining-float(b.amount),2)}
             finish_idempotency(t, idem_id, result)
         return result
+
+    @router.get("/api/payments/search")
+    def search_payments(q: str = Query(..., min_length=1, max_length=80), limit: int = Query(10, ge=1, le=50), u=Depends(member)):
+        """Payments on any day matching an invoice number, reference, customer name or phone, newest first."""
+        like, digits = search_terms(q)
+        return db.all("""SELECT p.id, p.id AS payment_id, p.appointment_id, p.pos_sale_id, ps.invoice_number, p.customer_id,
+                                p.amount, p.method, p.reference, p.note, p.received_at, c.name AS customer, c.phone
+                         FROM payments p JOIN customers c ON c.id=p.customer_id AND c.spa_id=p.spa_id
+                         LEFT JOIN pos_sales ps ON ps.id=p.pos_sale_id AND ps.spa_id=p.spa_id
+                         WHERE p.spa_id=%s AND (c.name ILIKE %s OR p.reference ILIKE %s OR ps.invoice_number ILIKE %s
+                               OR (%s <> '' AND regexp_replace(c.phone, '\\D', '', 'g') LIKE %s))
+                         ORDER BY p.received_at DESC, p.id DESC LIMIT %s""",
+                      (u["spa"], like, like, like, digits, "%" + digits + "%", limit))
 
     @router.get("/api/payments/reconciliation")
     def payment_reconciliation(date_from: dt.date | None = Query(None, alias="from"),

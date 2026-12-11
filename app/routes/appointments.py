@@ -3,10 +3,10 @@ import datetime as dt
 from decimal import Decimal
 from typing import Optional
 
-from .. import currency
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from psycopg import errors as pgerr
 
+from .. import currency
 from ..schemas import (
     SLOT_TAKEN,
     AppointmentIn,
@@ -87,9 +87,9 @@ def build(ctx) -> APIRouter:
                      status: Optional[Status] = None, q: Optional[str] = Query(None, max_length=80),
                      id: Optional[int] = Query(None, ge=1),
                      limit: int = Query(1500, ge=1, le=1500), offset: int = Query(0, ge=0),
-                     response: Response = None, u=Depends(member)):
+                     newest_first: bool = False, response: Response = None, u=Depends(member)):
         """Appointments in a date range. `limit`/`offset` page through a long range, `q` filters by customer, phone,
-        service or therapist, and `X-Total-Count` says how many rows match in all."""
+        service or therapist, `newest_first` lists the latest first (search), and `X-Total-Count` says how many rows match in all."""
         sql = """SELECT a.*, c.name AS customer, c.phone, c.preferred_payment_method,
                          s.name AS service, t.name AS therapist,
                          COALESCE(pay.paid_amount,0) AS paid_amount,
@@ -142,7 +142,8 @@ def build(ctx) -> APIRouter:
                 """SELECT count(*) AS n FROM appointments a JOIN customers c ON c.id=a.customer_id
                    JOIN services s ON s.id=a.service_id JOIN therapists t ON t.id=a.therapist_id
                    WHERE a.spa_id=%s""" + cond, args)["n"])
-        return db.all(sql + cond + " ORDER BY a.start_at, a.id LIMIT %s OFFSET %s", [*args, limit, offset])
+        order = " ORDER BY a.start_at DESC, a.id DESC" if newest_first else " ORDER BY a.start_at, a.id"
+        return db.all(sql + cond + order + " LIMIT %s OFFSET %s", [*args, limit, offset])
 
     @router.post("/api/appointments", status_code=201)
     def add_appointment(b: AppointmentIn, u=Depends(member)):
