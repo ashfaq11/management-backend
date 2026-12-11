@@ -134,7 +134,7 @@ def build(ctx) -> APIRouter:
                 ["  Membership payments pending", r.get("plan_dues", 0)],
                 ["Spending", ""], ["  Expenses", r.get("expenses", 0)]]
         if r.get("profit") is not None:
-            rows += [["Profit", ""], ["  Money collected", r["collected"]], ["  Payroll", r["payroll"]], ["  Expenses", r["expenses"]],
+            rows += [["Profit", ""], ["  Billed", r.get("billed", r["collected"])], ["  Money collected", r["collected"]], ["  Payroll", r["payroll"]], ["  Expenses", r["expenses"]],
                      ["  Net profit", r["profit"]]]
         rows = [x for x in rows if x]
         return {"title": title, "period": period_label, "columns": ["Item", "Value"], "rows": rows,

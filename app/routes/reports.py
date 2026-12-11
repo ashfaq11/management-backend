@@ -107,7 +107,10 @@ def build(ctx) -> APIRouter:
                                GROUP BY a.status ORDER BY a.status""", args)
         lines = db.all(f"""SELECT a.id, a.start_at, a.duration_min, a.price, a.discount, c.name AS customer, s.name AS service,
                                   t.id AS therapist_id, t.name AS therapist,
-                                  COALESCE((SELECT string_agg(DISTINCT p.method, ',') FROM payments p WHERE p.appointment_id=a.id),
+                                  COALESCE((SELECT string_agg(DISTINCT p.method, ',') FROM payments p
+                                            WHERE p.appointment_id=a.id AND p.spa_id=a.spa_id
+                                              AND p.amount > COALESCE((SELECT SUM(rf.amount) FROM payment_refunds rf
+                                                                       WHERE rf.payment_id=p.id AND rf.spa_id=p.spa_id),0)),
                                            CASE WHEN EXISTS (SELECT 1 FROM plan_redemptions r WHERE r.appointment_id=a.id
                                                              AND r.reversed_at IS NULL) THEN 'plan' END, 'unpaid') AS paid_via
                            FROM appointments a JOIN customers c ON c.id=a.customer_id
@@ -152,11 +155,12 @@ def build(ctx) -> APIRouter:
         plan_rows = [] if (therapist_id is not None or service_id is not None) else db.all(
             f"""SELECT 'plan' AS kind, p.paid_at AS at, c.name AS customer, p.name AS plan, p.plan_type,
                        p.purchased_amount - COALESCE((SELECT SUM(x.amount) FROM plan_topups x WHERE x.plan_id=p.id),0)
-                         AS amount, COALESCE(p.price_paid,0) AS price_paid, p.payment_method
+                         AS amount, COALESCE(p.price_paid,0) AS price_paid, p.payment_method,
+                       EXISTS (SELECT 1 FROM pos_sale_items i WHERE i.customer_plan_id=p.id AND i.spa_id=p.spa_id) AS via_pos
                 FROM customer_plans p JOIN customers c ON c.id=p.customer_id
                 WHERE p.spa_id=%s AND p.paid_at >= %s AND p.paid_at < %s{cust}
                 UNION ALL
-                SELECT 'topup', x.paid_at, c.name, p.name, p.plan_type, x.amount, COALESCE(x.price_paid,0), x.payment_method
+                SELECT 'topup', x.paid_at, c.name, p.name, p.plan_type, x.amount, COALESCE(x.price_paid,0), x.payment_method, FALSE
                 FROM plan_topups x JOIN customer_plans p ON p.id=x.plan_id JOIN customers c ON c.id=p.customer_id
                 WHERE x.spa_id=%s AND x.paid_at >= %s AND x.paid_at < %s{cust}
                 ORDER BY 2""", (u["spa"], lo, hi, *cargs, u["spa"], lo, hi, *cargs))
@@ -168,26 +172,38 @@ def build(ctx) -> APIRouter:
                                 WHERE x.spa_id=%s AND x.paid_at IS NULL{cust}) q""",
                          (u["spa"], *cargs, u["spa"], *cargs))
         plan_sales = sum((payroll.money(x["price_paid"]) for x in plan_rows), payroll.money(0))
-        # money in and out by payment method: appointment payments (net of refunds), plan sales, expenses
+        # Money in by payment method, on the day it moved, as the daily settlement counts it: payments received in the
+        # period less refunds issued in the period (by the refunded payment's method). Appointment payments are
+        # "services" (POS-settled visits included), other POS tenders are "pos", plans sold outside POS are "plans".
         methods: dict[str, dict] = {}
 
         def bump(m, key, v):
-            row = methods.setdefault(m or "other", {"method": m or "other", "services": 0.0, "plans": 0.0, "expenses": 0.0})
+            row = methods.setdefault(m or "other", {"method": m or "other", "services": 0.0, "pos": 0.0,
+                                                     "plans": 0.0, "expenses": 0.0})
             row[key] += float(v or 0)
-        if therapist_id is None and service_id is None:
-            for r in db.all(f"""SELECT p.method, SUM(p.amount - COALESCE((SELECT SUM(rf.amount) FROM payment_refunds rf
-                                                                   WHERE rf.payment_id=p.id),0)) AS v
-                                FROM payments p WHERE p.spa_id=%s AND p.appointment_id IS NOT NULL
-                                  AND p.received_at >= %s AND p.received_at < %s
-                                {"AND p.customer_id=%s" if customer_id is not None else ""} GROUP BY 1""",
-                            (u["spa"], lo, hi, *cargs)):
-                bump(r["method"], "services", r["v"])
-            for x in plan_rows:
+        pay_filter, pay_args = "", []
+        if customer_id is not None:
+            pay_filter += " AND p.customer_id=%s"; pay_args.append(customer_id)
+        for col, val in (("therapist_id", therapist_id), ("service_id", service_id)):
+            if val is not None:
+                pay_filter += f" AND a.{col}=%s"; pay_args.append(val)
+        for sign, sql in ((1, """SELECT p.method, p.appointment_id IS NOT NULL AS visit, SUM(p.amount) AS v
+                                 FROM payments p LEFT JOIN appointments a ON a.id=p.appointment_id AND a.spa_id=p.spa_id
+                                 WHERE p.spa_id=%s AND p.received_at >= %s AND p.received_at < %s{f} GROUP BY 1,2"""),
+                          (-1, """SELECT p.method, p.appointment_id IS NOT NULL AS visit, SUM(r.amount) AS v
+                                  FROM payment_refunds r JOIN payments p ON p.id=r.payment_id AND p.spa_id=r.spa_id
+                                  LEFT JOIN appointments a ON a.id=p.appointment_id AND a.spa_id=p.spa_id
+                                  WHERE r.spa_id=%s AND r.refunded_at >= %s AND r.refunded_at < %s{f} GROUP BY 1,2""")):
+            for r in db.all(sql.format(f=pay_filter), (u["spa"], lo, hi, *pay_args)):
+                if r["visit"] or (therapist_id is None and service_id is None):
+                    bump(r["method"], "services" if r["visit"] else "pos", sign * float(r["v"] or 0))
+        for x in plan_rows:
+            if not x["via_pos"]:  # a membership sold on a POS invoice is already in that invoice's payments
                 bump(x["payment_method"], "plans", x["price_paid"])
-        by_plan = db.one(f"""SELECT COALESCE(SUM(a.price),0) AS v FROM appointments a
-                              WHERE a.status='completed' AND a.start_at >= %s AND a.start_at < %s{who}
-                                AND EXISTS (SELECT 1 FROM plan_redemptions r
-                                            WHERE r.appointment_id=a.id AND r.reversed_at IS NULL)""", args)["v"]
+        # a partly covered visit counts only the part the plan paid; the rest was paid in money
+        by_plan = db.one(f"""SELECT COALESCE(SUM(COALESCE(r.covered, a.price)),0) AS v FROM appointments a
+                              JOIN plan_redemptions r ON r.appointment_id=a.id AND r.spa_id=a.spa_id AND r.reversed_at IS NULL
+                              WHERE a.status='completed' AND a.start_at >= %s AND a.start_at < %s{who}""", args)["v"]
         paid_by_plan = payroll.money(by_plan)
         pos_totals = {"retail_sales": payroll.money(0), "retail_cost": payroll.money(0), "pos_tax": payroll.money(0), "tips": payroll.money(0)}
         if therapist_id is None and service_id is None:
@@ -241,8 +257,9 @@ def build(ctx) -> APIRouter:
         exp_total = sum((payroll.money(x["amount"]) for x in exp_rows), payroll.money(0))
         for x in exp_rows:
             bump(x.get("payment_method") or ("other" if x["kind"] == "regular" else None), "expenses", x["amount"])
-        by_method = sorted(({**m, "net": round(m["services"] + m["plans"] - m["expenses"], 2)} for m in methods.values()),
-                           key=lambda m: -(m["services"] + m["plans"]))
+        by_method = sorted(({**{k: round(v, 2) if isinstance(v, float) else v for k, v in m.items()},
+                             "net": round(m["services"] + m["pos"] + m["plans"] - m["expenses"], 2)} for m in methods.values()),
+                           key=lambda m: -(m["services"] + m["pos"] + m["plans"]))
         pay = None
         if month and not (date_from or date_to) and therapist_id is None and customer_id is None and service_id is None:
             # Include inactive therapists who actually worked or had payroll entries in this period.
@@ -277,7 +294,8 @@ def build(ctx) -> APIRouter:
                 "retail_gross_margin": float(pos_totals["retail_sales"] - pos_totals["retail_cost"]),
                 "product_lines": product_lines,
                 "pos_tax": float(pos_totals["pos_tax"]), "tips": float(pos_totals["tips"]),
-                "collected": float(rev) - float(paid_by_plan) + float(plan_sales) + float(pos_totals["retail_sales"]) + float(pos_totals["pos_tax"]) + float(pos_totals["tips"]), "plan_lines": plan_rows,
+                "billed": float(rev) - float(paid_by_plan) + float(plan_sales) + float(pos_totals["retail_sales"]) + float(pos_totals["pos_tax"]) + float(pos_totals["tips"]),
+                "collected": round(sum(m["services"] + m["pos"] + m["plans"] for m in by_method), 2), "plan_lines": plan_rows,
                 "payroll": None if pay is None else float(pay),
                 "expenses": float(exp_total), "expense_lines": exp_rows, "by_method": by_method,
                 "profit": None if pay is None else (float(rev) - float(paid_by_plan) + float(plan_sales) + float(pos_totals["retail_sales"]) + float(pos_totals["tips"]) - float(pos_totals["retail_cost"]) - float(pay) - float(exp_total)),
@@ -305,13 +323,13 @@ def build(ctx) -> APIRouter:
             months.append({
                 "month": m, "revenue": r["revenue"], "plan_sales": r["plan_sales"],
                 "retail_sales": r["retail_sales"], "retail_cost": r["retail_cost"],
-                "collected": r["collected"], "payroll": r["payroll"] or 0,
+                "billed": r["billed"], "collected": r["collected"], "payroll": r["payroll"] or 0,
                 "expenses": r["expenses"], "profit": r["profit"] or 0,
                 "pos_tax": r.get("pos_tax", 0), "tips": r.get("tips", 0),
                 "services_count": r["services_count"], "new_customers": r["new_customers"],
             })
             cursor = dt.date(cursor.year + (cursor.month == 12), 1 if cursor.month == 12 else cursor.month + 1, 1)
-        money_fields = ("revenue", "plan_sales", "retail_sales", "retail_cost", "collected", "payroll", "expenses", "profit")
+        money_fields = ("revenue", "plan_sales", "retail_sales", "retail_cost", "billed", "collected", "payroll", "expenses", "profit")
         totals = {key: round(sum(float(row[key] or 0) for row in months), 2) for key in money_fields}
         totals["services_count"] = sum(row["services_count"] for row in months)
         totals["new_customers"] = sum(row["new_customers"] for row in months)
@@ -340,8 +358,8 @@ def build(ctx) -> APIRouter:
                     sr = row["services"].setdefault(service["service"], {**service, "count": 0, "minutes": 0, "revenue": 0})
                     for key in ("count", "minutes", "revenue"): sr[key] += service.get(key, 0)
             for item in r.get("by_method", []):
-                row = by_method.setdefault(item["method"], {"method": item["method"], "services": 0, "plans": 0, "expenses": 0, "net": 0})
-                for key in ("services", "plans", "expenses", "net"): row[key] += item.get(key, 0)
+                row = by_method.setdefault(item["method"], {"method": item["method"], "services": 0, "pos": 0, "plans": 0, "expenses": 0, "net": 0})
+                for key in ("services", "pos", "plans", "expenses", "net"): row[key] += item.get(key, 0)
             for item in r.get("by_status", []):
                 row = by_status.setdefault(item["status"], {"status": item["status"], "count": 0, "amount": 0})
                 row["count"] += item.get("count", 0); row["amount"] += float(item.get("amount") or 0)
