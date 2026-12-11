@@ -9,14 +9,13 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
-
 from zoneinfo import ZoneInfo
 
 import httpx
-
-from . import currency
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
+
+from . import currency
 
 
 class AiKeyIn(BaseModel):

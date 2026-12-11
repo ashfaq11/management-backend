@@ -1369,6 +1369,36 @@ class TestAbsences(Base):
         self.assertEqual(row["away"], 0.5)
         self.assertEqual(self.c.delete(f"/api/absences/{out['absences'][0]['id']}", headers=self.h).status_code, 204)
 
+    def test_payslip_shows_days_present_without_cutting_pay(self):
+        import datetime as d
+        t, _, _ = self.seed()
+        m = f"{d.date.today():%Y-%m}"
+        before = self.c.get(f"/api/payroll/{t}/{m}", headers=self.h).json()
+        self.assertEqual(self.post("/api/absences", therapist_id=t, on_date=f"{m}-01", kind="leave").status_code, 201)
+        p = self.c.get(f"/api/payroll/{t}/{m}", headers=self.h).json()
+        att = p["attendance"]
+        self.assertEqual((att["away_days"], att["present_days"]), (1.0, att["shift_days"] - 1))
+        self.assertEqual(p["net_pay"], before["net_pay"])  # leave is shown, never deducted
+        self.assertTrue(self.c.get(f"/api/payroll/{t}/{m}/pdf", headers=self.h).content.startswith(b"%PDF"))
+        row = self.c.get(f"/api/reports/incentives?month={m}", headers=self.h).json()["therapists"][0]
+        self.assertEqual((row["present_days"], row["away_days"]), (att["present_days"], 1.0))
+
+
+class TestSearch(Base):
+    def test_appointments_newest_first_and_payment_search(self):
+        t, s, c = self.seed()
+        old = self.post("/api/appointments", customer_id=c, therapist_id=t, service_id=s, start_at="2026-01-05T10:00").json()["id"]
+        new = self.post("/api/appointments", customer_id=c, therapist_id=t, service_id=s, start_at="2026-11-05T10:00").json()["id"]
+        hits = self.c.get("/api/appointments?q=ravi&newest_first=true&limit=1", headers=self.h).json()
+        self.assertEqual([a["id"] for a in hits], [new])
+        self.assertEqual(self.c.get("/api/appointments?q=ravi&limit=1", headers=self.h).json()[0]["id"], old)
+        r = self.post(f"/api/appointments/{old}/payments", amount=500, method="upi", reference="UTR-778899")
+        self.assertEqual(r.status_code, 201, r.text)
+        for q in ("ravi", "778899", "9990001111"):
+            found = self.c.get(f"/api/payments/search?q={q}", headers=self.h).json()
+            self.assertEqual([(x["amount"], x["customer"]) for x in found], [(500.0, "Ravi")], q)
+        self.assertEqual(self.c.get("/api/payments/search?q=nobody", headers=self.h).json(), [])
+
 
 class TestPhaseWorkflows(Base):
     def test_booking_package_and_first_visit_collection_are_atomic(self):

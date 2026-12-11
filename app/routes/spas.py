@@ -11,11 +11,11 @@ from .. import currency, security
 from ..schemas import (
     PROFILE,
     CurrencyIn,
-    SpaSettingsIn,
     SpaCreate,
     SpaLogoUpdate,
     SpaProfile,
     SpaReceiptDetailsUpdate,
+    SpaSettingsIn,
     SpaUpdate,
     profile_values,
 )
