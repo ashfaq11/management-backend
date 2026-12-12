@@ -214,6 +214,8 @@ class AppointmentIn(BaseModel):
     complete_now: bool = False
     collect_amount: Optional[Decimal] = Field(default=None, gt=0, max_digits=12, decimal_places=2)
     collect_method: Optional[Literal["cash", "upi", "card", "bank_transfer", "other"]] = None
+    # How the customer will pay when not paying from a membership; None on edit keeps what was chosen.
+    pay_method: Optional[Literal["cash", "upi", "card", "bank_transfer", "other"]] = None
     # Tax is opt-in per appointment; None on edit means preserve the saved setting.
     apply_tax: Optional[bool] = None
     tax_rate: Optional[Decimal] = Field(default=None, ge=0, le=28, max_digits=5, decimal_places=2)
@@ -274,6 +276,9 @@ class StatusIn(BaseModel):
     keep_plan: bool = False  # cancel / no-show without returning the deduction
     collect_amount: Optional[Decimal] = Field(default=None, gt=0, max_digits=12, decimal_places=2)
     collect_method: Optional[Literal["cash", "upi", "card", "bank_transfer", "other"]] = None
+    # completing: write off what is still due after the membership and the payment (needs a reason)
+    waive_amount: Optional[Decimal] = Field(default=None, gt=0, max_digits=12, decimal_places=2)
+    waive_reason: Optional[str] = Field(default=None, max_length=200)
 
 
 class CustomerPlanIn(BaseModel):

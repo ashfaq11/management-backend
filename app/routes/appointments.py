@@ -75,10 +75,11 @@ def build(ctx) -> APIRouter:
                 raise HTTPException(422, "Set apply_tax=true to charge appointment tax")
             tax_amount = (Decimal(str(price)) * tax_rate / Decimal("100")).quantize(Decimal("0.01"), ROUND_HALF_UP) if apply_tax else Decimal("0.00")
             return t.insert("""INSERT INTO appointments(customer_id,therapist_id,service_id,start_at,duration_min,price,notes,
-                                                        spa_id,discount,discount_type,discount_value,tax_applied,tax_rate,tax_amount)
-                               VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                                                        spa_id,discount,discount_type,discount_value,tax_applied,tax_rate,tax_amount,pay_method)
+                               VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
                             (b.customer_id, th["id"], sv["id"], start, b.duration_min or sv["duration_min"],
-                             price, b.notes, spa, off, dtype, dval, apply_tax, tax_rate if apply_tax else Decimal("0"), tax_amount))
+                             price, b.notes, spa, off, dtype, dval, apply_tax, tax_rate if apply_tax else Decimal("0"), tax_amount,
+                             b.pay_method))
         except (pgerr.ExclusionViolation, pgerr.DeadlockDetected):
             raise HTTPException(409, SLOT_TAKEN)
 
@@ -94,14 +95,14 @@ def build(ctx) -> APIRouter:
         sql = """SELECT a.*, c.name AS customer, c.phone, c.preferred_payment_method,
                          s.name AS service, t.name AS therapist,
                          COALESCE(pay.paid_amount,0) AS paid_amount,
-                         GREATEST(a.price+COALESCE(a.tax_amount,0)-COALESCE(pay.paid_amount,0)-COALESCE((SELECT COALESCE(r.covered,a.price)
+                         GREATEST(a.price+COALESCE(a.tax_amount,0)-a.waived_amount-COALESCE(pay.paid_amount,0)-COALESCE((SELECT COALESCE(r.covered,a.price)
                                   FROM plan_redemptions r WHERE r.appointment_id=a.id AND r.spa_id=a.spa_id
                                   AND r.reversed_at IS NULL LIMIT 1),0),0) AS balance_due,
-                         CASE WHEN a.price+COALESCE(a.tax_amount,0)=0 OR COALESCE(pay.paid_amount,0) >= a.price+COALESCE(a.tax_amount,0)
+                         CASE WHEN a.price+COALESCE(a.tax_amount,0)-a.waived_amount<=0 OR COALESCE(pay.paid_amount,0) >= a.price+COALESCE(a.tax_amount,0)-a.waived_amount
                                    OR (COALESCE(pay.paid_amount,0) > 0 AND COALESCE(pay.paid_amount,0)
                                        + COALESCE((SELECT COALESCE(r.covered,a.price) FROM plan_redemptions r
                                                    WHERE r.appointment_id=a.id AND r.spa_id=a.spa_id AND r.reversed_at IS NULL
-                                                   LIMIT 1),0) >= a.price+COALESCE(a.tax_amount,0) - 0.005)
+                                                   LIMIT 1),0) >= a.price+COALESCE(a.tax_amount,0)-a.waived_amount - 0.005)
                               THEN 'paid'
                               WHEN EXISTS (SELECT 1 FROM plan_redemptions r WHERE r.appointment_id=a.id
                                            AND r.spa_id=a.spa_id AND r.reversed_at IS NULL)
@@ -194,6 +195,12 @@ def build(ctx) -> APIRouter:
                                    (u["spa"], aid, b.customer_id, b.collect_amount, b.collect_method, u["id"]))
                     payment = {"id": pid, "receipt_number": f"SP-{pid:06d}",
                                "balance_due": round(due - float(b.collect_amount), 2)}
+                if b.complete_now and t.one("SELECT start_at::date >= CURRENT_DATE AS live FROM appointments WHERE id=%s", (aid,))["live"]:
+                    # a visit happening now is settled at checkout; only old records may be saved with money still due
+                    left = payment_due(t, a, u["spa"])
+                    if left > 0.005:
+                        raise HTTPException(409, f"{currency.sym()}{left:.2f} is still due. Collect it to save the visit "
+                                                 "as completed, or book it and complete it from the appointment")
                 return {"id": aid, "plan_deduction": deduction, "membership_id": package_id, "payment": payment}
         except (pgerr.ExclusionViolation, pgerr.DeadlockDetected):
             raise HTTPException(409, SLOT_TAKEN)
@@ -234,9 +241,9 @@ def build(ctx) -> APIRouter:
             try:
                 t.run("""UPDATE appointments SET customer_id=%s,therapist_id=%s,service_id=%s,start_at=%s,
                          duration_min=%s,price=%s,notes=%s,discount=%s,discount_type=%s,discount_value=%s,
-                         tax_applied=%s,tax_rate=%s,tax_amount=%s,updated_at=now() WHERE id=%s""",
+                         tax_applied=%s,tax_rate=%s,tax_amount=%s,pay_method=COALESCE(%s,pay_method),updated_at=now() WHERE id=%s""",
                       (b.customer_id, th["id"], sv["id"], start, minutes, price, b.notes, off, dtype, dval,
-                       apply_tax, tax_rate if apply_tax else Decimal("0"), tax_amount, aid))
+                       apply_tax, tax_rate if apply_tax else Decimal("0"), tax_amount, b.pay_method, aid))
             except (pgerr.ExclusionViolation, pgerr.DeadlockDetected):
                 raise HTTPException(409, SLOT_TAKEN)
             # a membership taken at booking follows the edit: the old amount goes back and the new one is taken,
@@ -350,7 +357,7 @@ def build(ctx) -> APIRouter:
                 if not a:
                     raise HTTPException(404, "Appointment not found")
                 if a["status"] == b.status:
-                    return {"id": aid, "status": b.status, "plan_deduction": None}
+                    return {"id": aid, "status": b.status, "plan_deduction": None, "payment": None, "waived": None}
 
                 deduction = None
                 held = t.one("SELECT 1 FROM plan_redemptions WHERE appointment_id=%s AND spa_id=%s AND reversed_at IS NULL",
@@ -365,16 +372,18 @@ def build(ctx) -> APIRouter:
                                AND NOT r.at_booking""", (aid, u["spa"]))
                     t.run("""UPDATE plan_redemptions SET reversed_at=now() WHERE appointment_id=%s AND spa_id=%s
                              AND reversed_at IS NULL AND NOT at_booking""", (aid, u["spa"]))
+                    # and a write-off made at checkout is undone: it is decided again at the next checkout
+                    t.run("""UPDATE appointments SET waived_amount=0, waived_reason=NULL, waived_by=NULL, waived_at=NULL
+                             WHERE id=%s""", (aid,))
                 elif b.status == "completed" and b.plan_type and not held:
                     deduction = deduct_plan(t, a, b.plan_type, b.deduct_amount, u["spa"], False, b.partial, u["id"], b.plan_id)
+                if b.status != "completed" and (b.collect_amount is not None or b.waive_amount is not None):
+                    raise HTTPException(422, "Payments and write-offs are only taken when completing an appointment")
                 payment = None
+                # checkout: membership first (above), then money for the rest, then any write-off of what is left
                 if b.collect_amount is not None:
-                    if b.status != "completed":
-                        raise HTTPException(422, "Payments can only be collected when completing an appointment")
                     if not b.collect_method:
                         raise HTTPException(422, "Choose a payment method")
-                    if b.plan_type:
-                        raise HTTPException(409, "Choose either a membership deduction or a direct payment, not both")
                     due = payment_due(t, a, u["spa"])
                     if float(b.collect_amount) - due > 0.005:
                         raise HTTPException(409, f"Payment exceeds the outstanding balance of {currency.sym()}{due:.2f}")
@@ -383,10 +392,27 @@ def build(ctx) -> APIRouter:
                                    (u["spa"], aid, a["customer_id"], b.collect_amount, b.collect_method, u["id"]))
                     payment = {"id": pid, "receipt_number": f"SP-{pid:06d}",
                                "balance_due": round(due - float(b.collect_amount), 2)}
+                waived = None
+                if b.waive_amount is not None:
+                    reason = (b.waive_reason or "").strip()
+                    if len(reason) < 2:
+                        raise HTTPException(422, "Give a reason for the write-off")
+                    due = payment_due(t, a, u["spa"])
+                    if float(b.waive_amount) - due > 0.005:
+                        raise HTTPException(409, f"Only {currency.sym()}{due:.2f} is still due; the write-off cannot be more")
+                    t.run("""UPDATE appointments SET waived_amount=waived_amount+%s, waived_reason=%s, waived_by=%s,
+                             waived_at=now() WHERE id=%s""", (b.waive_amount, reason, u["id"], aid))
+                    waived = round(float(b.waive_amount), 2)
+                if b.status == "completed":
+                    # no "pay later" at completion: what the membership does not cover is collected or written off
+                    left = payment_due(t, t.one("SELECT * FROM appointments WHERE id=%s", (aid,)), u["spa"])
+                    if left > 0.005:
+                        raise HTTPException(409, f"{currency.sym()}{left:.2f} is still due. Collect it (cash, UPI, card…) "
+                                                 "or write it off to complete the appointment")
                 t.run("UPDATE appointments SET status=%s, updated_at=now() WHERE id=%s", (b.status, aid))
         except (pgerr.ExclusionViolation, pgerr.DeadlockDetected):
             raise HTTPException(409, SLOT_TAKEN)
-        return {"id": aid, "status": b.status, "plan_deduction": deduction, "payment": payment}
+        return {"id": aid, "status": b.status, "plan_deduction": deduction, "payment": payment, "waived": waived}
 
     ctx.insert_appointment = insert_appointment
     return router

@@ -101,7 +101,7 @@ def build(ctx) -> APIRouter:
         like = f"%{q.strip().lower()}%"
         appts = db.all("""WITH due_rows AS (
             SELECT a.id, a.customer_id, a.start_at, s.name AS service,
-                   GREATEST(a.price + COALESCE(a.tax_amount,0) - COALESCE(red.covered,0) - COALESCE(pay.net_paid,0),0) AS due
+                   GREATEST(a.price + COALESCE(a.tax_amount,0) - a.waived_amount - COALESCE(red.covered,0) - COALESCE(pay.net_paid,0),0) AS due
             FROM appointments a JOIN services s ON s.id=a.service_id
             LEFT JOIN LATERAL (
               SELECT CASE WHEN r.covered IS NULL THEN a.price ELSE r.covered END AS covered

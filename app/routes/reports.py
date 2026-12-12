@@ -205,6 +205,9 @@ def build(ctx) -> APIRouter:
                               JOIN plan_redemptions r ON r.appointment_id=a.id AND r.spa_id=a.spa_id AND r.reversed_at IS NULL
                               WHERE a.status='completed' AND a.start_at >= %s AND a.start_at < %s{who}""", args)["v"]
         paid_by_plan = payroll.money(by_plan)
+        # amounts written off at checkout were billed but will never be paid
+        waived = payroll.money(db.one(f"""SELECT COALESCE(SUM(a.waived_amount),0) AS v FROM appointments a
+                                          WHERE a.status='completed' AND a.start_at >= %s AND a.start_at < %s{who}""", args)["v"])
         pos_totals = {"retail_sales": payroll.money(0), "retail_cost": payroll.money(0), "pos_tax": payroll.money(0), "tips": payroll.money(0)}
         if therapist_id is None and service_id is None:
             pos_filter = " AND ps.customer_id=%s" if customer_id is not None else ""
@@ -294,7 +297,8 @@ def build(ctx) -> APIRouter:
                 "retail_gross_margin": float(pos_totals["retail_sales"] - pos_totals["retail_cost"]),
                 "product_lines": product_lines,
                 "pos_tax": float(pos_totals["pos_tax"]), "tips": float(pos_totals["tips"]),
-                "billed": float(rev) - float(paid_by_plan) + float(plan_sales) + float(pos_totals["retail_sales"]) + float(pos_totals["pos_tax"]) + float(pos_totals["tips"]),
+                "waived": float(waived),
+                "billed": float(rev) - float(paid_by_plan) - float(waived) + float(plan_sales) + float(pos_totals["retail_sales"]) + float(pos_totals["pos_tax"]) + float(pos_totals["tips"]),
                 "collected": round(sum(m["services"] + m["pos"] + m["plans"] for m in by_method), 2), "plan_lines": plan_rows,
                 "payroll": None if pay is None else float(pay),
                 "expenses": float(exp_total), "expense_lines": exp_rows, "by_method": by_method,

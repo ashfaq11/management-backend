@@ -129,6 +129,7 @@ def build(ctx) -> APIRouter:
                 ["  Completed", counts["done"]], ["  Still booked", counts["open"]], ["  Cancelled", counts["cancelled"]],
                 ["  No-shows", counts["no_show"]], ["  Service revenue", r["revenue"]], ["  Service time (hours)", round(r.get("minutes", 0) / 60, 1)],
                 ["  Paid from memberships", r.get("paid_by_plan", 0)],
+                ["  Written off at checkout", r.get("waived", 0)],
                 ["Customers & memberships", ""],
                 ["  New customers", r["new_customers"]], ["  Memberships sold", sold], ["  Membership sales", r.get("plan_sales", 0)],
                 ["  Membership payments pending", r.get("plan_dues", 0)],
@@ -140,7 +141,7 @@ def build(ctx) -> APIRouter:
         return {"title": title, "period": period_label, "columns": ["Item", "Value"], "rows": rows,
                 "by_method": r.get("by_method", []), "counts": counts, "revenue": r["revenue"], "collected": r.get("collected"),
                 "expenses": r.get("expenses", 0), "profit": r.get("profit"), "new_customers": r["new_customers"], "memberships_sold": sold,
-                "plan_sales": r.get("plan_sales", 0), "paid_by_plan": r.get("paid_by_plan", 0), "payroll": r.get("payroll")}
+                "plan_sales": r.get("plan_sales", 0), "paid_by_plan": r.get("paid_by_plan", 0), "waived": r.get("waived", 0), "payroll": r.get("payroll")}
 
     @router.get("/api/reports/closing")
     def closing_json(day: Optional[dt.date] = None, month: Optional[str] = None, u=Depends(admin)):

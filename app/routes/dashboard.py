@@ -15,7 +15,7 @@ def build(ctx) -> APIRouter:
         low_stock = db.one("""SELECT COUNT(*) AS count FROM products
                               WHERE spa_id=%s AND is_active AND stock_qty <= low_stock_qty""", (u["spa"],))
         appointment_dues = db.one("""WITH due_rows AS (
-            SELECT GREATEST(a.price + COALESCE(a.tax_amount,0)
+            SELECT GREATEST(a.price + COALESCE(a.tax_amount,0) - a.waived_amount
                      - COALESCE(red.covered,0) - COALESCE(pay.net_paid,0),0) AS due
             FROM appointments a
             LEFT JOIN LATERAL (

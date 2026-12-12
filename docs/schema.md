@@ -13,6 +13,7 @@ erDiagram
   services ||--o{ appointments : has
   spas ||--o{ appointments : has
   therapists ||--o{ appointments : has
+  users ||--o{ appointments : has
   spas ||--o{ audit_log : has
   users ||--o{ audit_log : has
   customers ||--o{ customer_plans : has
@@ -170,6 +171,11 @@ One booking of one customer with one therapist for one service. Completed appoin
 | `tax_applied` | boolean | no | `false` | Whether tax was charged on this appointment when it was booked. |
 | `tax_rate` | numeric(5,2) | no | `0` | Tax percent applied at booking time (kept even if the spa later changes its rate). |
 | `tax_amount` | numeric(12,2) | no | `0` | Tax amount charged on top of the price, in rupees. |
+| `pay_method` | text | yes |  | Payment method the customer chose at booking (when not paying from a membership); the default at checkout. |
+| `waived_amount` | numeric(12,2) | no | `0` | Amount written off at checkout (after membership and payments); reduces the amount due and billed revenue. |
+| `waived_reason` | text | yes |  | Why the amount was written off at checkout. |
+| `waived_by` | integer | yes |  | User who wrote the amount off. |
+| `waived_at` | timestamp with time zone | yes |  | When the amount was written off. |
 
 **Constraints**
 
@@ -177,15 +183,19 @@ One booking of one customer with one therapist for one service. Completed appoin
 - Check `appointments_discount_type_check`: `CHECK ((discount_type = ANY (ARRAY['amount'::text, 'percent'::text])))`
 - Check `appointments_discount_value_check`: `CHECK ((discount_value >= (0)::numeric))`
 - Check `appointments_duration_min_check`: `CHECK ((duration_min > 0))`
+- Check `appointments_pay_method_check`: `CHECK ((pay_method = ANY (ARRAY['cash'::text, 'upi'::text, 'card'::text, 'bank_transfer'::text, 'other'::text])))`
 - Check `appointments_price_check`: `CHECK ((price >= (0)::numeric))`
 - Check `appointments_status_check`: `CHECK ((status = ANY (ARRAY['booked'::text, 'completed'::text, 'cancelled'::text, 'no_show'::text])))`
 - Check `appointments_tax_amount_check`: `CHECK ((tax_amount >= (0)::numeric))`
 - Check `appointments_tax_consistency`: `CHECK (((tax_applied AND (tax_amount = round((((price)::numeric * tax_rate) / (100)::numeric), 2))) OR ((NOT tax_applied) AND (tax_rate = (0)::numeric) AND (tax_amount = (0)::numeric))))`
 - Check `appointments_tax_rate_check`: `CHECK (((tax_rate >= (0)::numeric) AND (tax_rate <= (28)::numeric)))`
+- Check `appointments_waived_amount_check`: `CHECK ((waived_amount >= (0)::numeric))`
+- Check `appointments_waived_reason_check`: `CHECK (((waived_reason IS NULL) OR (length(waived_reason) <= 200)))`
 - Foreign key `appointments_customer_id_fkey`: `FOREIGN KEY (customer_id) REFERENCES customers(id)`
 - Foreign key `appointments_service_id_fkey`: `FOREIGN KEY (service_id) REFERENCES services(id)`
 - Foreign key `appointments_spa_id_fkey`: `FOREIGN KEY (spa_id) REFERENCES spas(id)`
 - Foreign key `appointments_therapist_id_fkey`: `FOREIGN KEY (therapist_id) REFERENCES therapists(id)`
+- Foreign key `appointments_waived_by_fkey`: `FOREIGN KEY (waived_by) REFERENCES users(id) ON DELETE SET NULL`
 - Primary key `appointments_pkey`: `PRIMARY KEY (id)`
 - Exclusion `appointments_no_overlap`: `EXCLUDE USING gist (therapist_id WITH =, tsrange(start_at, end_at) WITH &&) WHERE ((status = ANY (ARRAY['booked'::text, 'completed'::text])))` - A therapist cannot have two booked/completed appointments whose time ranges overlap (back-to-back is allowed). Enforced by the database so concurrent requests cannot double-book.
 

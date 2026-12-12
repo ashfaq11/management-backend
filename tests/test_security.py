@@ -249,7 +249,7 @@ class TestAppointmentDiscountIsShown(Base):
             self.assertIn(expected, text)
 
     def test_report_lists_discount_and_totals_it(self):
-        self.c.patch(f"/api/appointments/{self.aid}/status", json={"status": "completed"}, headers=self.h)
+        self.done(self.aid)
         rep = self.c.get("/api/reports/summary?month=2026-11", headers=self.h).json()
         self.assertEqual(rep["discount_total"], 500)
         self.assertEqual(rep["lines"][0]["discount"], 500)

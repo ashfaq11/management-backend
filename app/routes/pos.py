@@ -25,7 +25,7 @@ def build(ctx) -> APIRouter:
                                 a.discount,a.discount_type,a.discount_value,
                                 a.tax_applied,a.tax_rate,a.tax_amount,
                                 s.name AS service,t.name AS therapist,
-                                GREATEST(a.price+COALESCE(a.tax_amount,0)-COALESCE(pay.paid_amount,0)-COALESCE(red.covered,0),0) AS balance_due
+                                GREATEST(a.price+COALESCE(a.tax_amount,0)-a.waived_amount-COALESCE(pay.paid_amount,0)-COALESCE(red.covered,0),0) AS balance_due
                          FROM appointments a JOIN services s ON s.id=a.service_id
                          JOIN therapists t ON t.id=a.therapist_id
                          LEFT JOIN LATERAL (
