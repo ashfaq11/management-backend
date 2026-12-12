@@ -62,7 +62,7 @@ def build(ctx) -> APIRouter:
                          FROM payments p WHERE p.appointment_id=%s AND p.spa_id=%s""",
                      (appointment["id"], spa))["total"]
         covered = float(appointment["price"]) if prepaid and prepaid["covered"] is None else float(prepaid["covered"]) if prepaid else 0.0
-        gross = float(appointment["price"]) + float(appointment.get("tax_amount") or 0)
+        gross = float(appointment["price"]) + float(appointment.get("tax_amount") or 0) - float(appointment.get("waived_amount") or 0)
         return max(round(gross-covered-float(paid), 2), 0.0)
 
     ctx.admin = admin

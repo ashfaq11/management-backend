@@ -1160,6 +1160,21 @@ COMMENT ON COLUMN spas.tax_label IS 'What tax is called on receipts and screens,
 COMMENT ON COLUMN spas.default_tax_rate IS 'Rate (%) pre-filled when tax is switched on for a visit or sale.';
 COMMENT ON COLUMN spas.date_format IS 'How dates are shown on screens.';
 
+-- ======== 1003_appointment_checkout.sql ========
+-- Checkout at completion: how the customer said they would pay when booking, and any amount written off at checkout.
+ALTER TABLE appointments
+    ADD COLUMN IF NOT EXISTS pay_method TEXT
+        CHECK (pay_method IN ('cash','upi','card','bank_transfer','other')),
+    ADD COLUMN IF NOT EXISTS waived_amount NUMERIC(12,2) NOT NULL DEFAULT 0 CHECK (waived_amount >= 0),
+    ADD COLUMN IF NOT EXISTS waived_reason TEXT CHECK (waived_reason IS NULL OR length(waived_reason) <= 200),
+    ADD COLUMN IF NOT EXISTS waived_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    ADD COLUMN IF NOT EXISTS waived_at TIMESTAMPTZ;
+COMMENT ON COLUMN appointments.pay_method IS 'Payment method the customer chose at booking (when not paying from a membership); the default at checkout.';
+COMMENT ON COLUMN appointments.waived_amount IS 'Amount written off at checkout (after membership and payments); reduces the amount due and billed revenue.';
+COMMENT ON COLUMN appointments.waived_reason IS 'Why the amount was written off at checkout.';
+COMMENT ON COLUMN appointments.waived_by IS 'User who wrote the amount off.';
+COMMENT ON COLUMN appointments.waived_at IS 'When the amount was written off.';
+
 -- ======== migration bookkeeping (same table app/migrate.py uses) ========
 CREATE TABLE IF NOT EXISTS schema_migrations(
   version TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now(), checksum TEXT);
@@ -1205,5 +1220,6 @@ INSERT INTO schema_migrations(version) VALUES
   ('999_ask_ai.sql'),
   ('1000_missing_comments.sql'),
   ('1001_spa_currency.sql'),
-  ('1002_spa_settings.sql')
+  ('1002_spa_settings.sql'),
+  ('1003_appointment_checkout.sql')
 ON CONFLICT DO NOTHING;

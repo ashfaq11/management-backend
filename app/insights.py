@@ -134,7 +134,7 @@ REPORTS = {
            ORDER BY p.expires_on"""),
     "dues": ("Pending dues", ["Type", "Customer", "Phone", "What", "Date", "Due (Rs)"],
         """SELECT 'Appointment', c.name, c.phone, s.name, a.start_at::date,
-                  GREATEST(a.price + COALESCE(a.tax_amount,0)
+                  GREATEST(a.price + COALESCE(a.tax_amount,0) - a.waived_amount
                     - COALESCE(red.covered,0) - COALESCE(pay.net_paid,0),0)
            FROM appointments a JOIN customers c ON c.id=a.customer_id JOIN services s ON s.id=a.service_id
            LEFT JOIN LATERAL (
@@ -149,7 +149,7 @@ REPORTS = {
              FROM payments p WHERE p.appointment_id=a.id AND p.spa_id=a.spa_id
            ) pay ON TRUE
            WHERE a.spa_id=%(spa)s AND a.status='completed'
-             AND a.price + COALESCE(a.tax_amount,0)
+             AND a.price + COALESCE(a.tax_amount,0) - a.waived_amount
                  - COALESCE(red.covered,0) - COALESCE(pay.net_paid,0) > 0.005
            UNION ALL
            SELECT 'Plan', c.name, c.phone, p.name, p.created_at::date, COALESCE(p.price_paid,0)

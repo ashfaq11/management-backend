@@ -69,9 +69,9 @@ def build(ctx) -> APIRouter:
                       r.created_at AS plan_deducted_at, r.reversed_at AS plan_reversed_at,
                       COALESCE(pay.paid_amount,0) AS paid_amount,
                       CASE WHEN r.reversed_at IS NULL AND r.id IS NOT NULL THEN 0
-                           ELSE GREATEST(a.price-COALESCE(pay.paid_amount,0),0) END AS balance_due,
+                           ELSE GREATEST(a.price+COALESCE(a.tax_amount,0)-a.waived_amount-COALESCE(pay.paid_amount,0),0) END AS balance_due,
                       CASE WHEN r.reversed_at IS NULL AND r.id IS NOT NULL THEN 'prepaid'
-                           WHEN a.price+COALESCE(a.tax_amount,0)=0 OR COALESCE(pay.paid_amount,0) >= a.price+COALESCE(a.tax_amount,0) THEN 'paid'
+                           WHEN a.price+COALESCE(a.tax_amount,0)-a.waived_amount<=0 OR COALESCE(pay.paid_amount,0) >= a.price+COALESCE(a.tax_amount,0)-a.waived_amount THEN 'paid'
                            WHEN COALESCE(pay.paid_amount,0) > 0 THEN 'partial'
                            ELSE 'pending' END AS payment_status
                FROM appointments a

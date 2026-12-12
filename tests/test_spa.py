@@ -65,6 +65,14 @@ class Base(unittest.TestCase):
             j.setdefault("payment_method", "cash")
         return self.c.post(url, json=j, headers=self.h)
 
+    def done(self, aid, **body):
+        """Complete an appointment the way the till does: what is still due is collected in cash unless said otherwise."""
+        if not ({"plan_type", "collect_amount", "waive_amount"} & set(body)):
+            due = self.c.get(f"/api/appointments?id={aid}", headers=self.h).json()[0]["balance_due"]
+            if float(due) > 0:
+                body.update(collect_amount=float(due), collect_method="cash")
+        return self.c.patch(f"/api/appointments/{aid}/status", json={"status": "completed", **body}, headers=self.h)
+
     def seed(self, pct=10, salary=20000):
         t = self.post("/api/therapists", name="Asha", fixed_salary=salary, incentive_percent=pct).json()["id"]
         s = self.post("/api/services", name="Massage", price=2000, duration_min=60).json()["id"]
@@ -150,11 +158,14 @@ class TestPayroll(Base):
             ids.append(self.post("/api/appointments", customer_id=c, therapist_id=t, service_id=s,
                                  start_at=f"2026-11-10T{hr}:00").json()["id"])
         for i, st in zip(ids, ["completed", "completed", "cancelled", "booked"]):
-            self.c.patch(f"/api/appointments/{i}/status", json={"status": st}, headers=self.h)
+            if st == "completed":
+                self.done(i)
+            else:
+                self.c.patch(f"/api/appointments/{i}/status", json={"status": st}, headers=self.h)
         # a completed one in another month must not count
         o = self.post("/api/appointments", customer_id=c, therapist_id=t, service_id=s,
                       start_at="2026-10-31T10:00").json()["id"]
-        self.c.patch(f"/api/appointments/{o}/status", json={"status": "completed"}, headers=self.h)
+        self.done(o)
         p = self.c.get(f"/api/payroll/{t}/2026-11", headers=self.h).json()
         self.assertEqual((p["services_count"], p["service_revenue"], p["incentive"], p["net_pay"]),
                          (2, 4000.0, 400.0, 20400.0))
@@ -165,7 +176,7 @@ class TestPayroll(Base):
         t, s, c = self.seed(pct=10, salary=20000)
         a = self.post("/api/appointments", customer_id=c, therapist_id=t, service_id=s,
                       start_at="2026-11-10T09:00").json()["id"]
-        self.c.patch(f"/api/appointments/{a}/status", json={"status": "completed"}, headers=self.h)
+        self.done(a)
         b1 = self.post("/api/bonuses", therapist_id=t, on_date="2026-11-14", amount=500, note="Festival bonus")
         self.assertEqual(b1.status_code, 201)
         self.post("/api/bonuses", therapist_id=t, on_date="2026-11-10", amount=150, appointment_id=a)
@@ -185,7 +196,7 @@ class TestPayroll(Base):
         t, s, c = self.seed(pct=10)
         a = self.post("/api/appointments", customer_id=c, therapist_id=t, service_id=s,
                       start_at="2026-11-10T09:00", price=1500).json()["id"]
-        self.c.patch(f"/api/appointments/{a}/status", json={"status": "completed"}, headers=self.h)
+        self.done(a)
         self.c.put(f"/api/services/{s}", json=dict(name="Massage", price=9999), headers=self.h)
         p = self.c.get(f"/api/payroll/{t}/2026-11", headers=self.h).json()
         self.assertEqual(p["service_revenue"], 1500.0)
@@ -221,7 +232,7 @@ class TestPayroll(Base):
         t, s, c = self.seed()
         a = self.post("/api/appointments", customer_id=c, therapist_id=t, service_id=s,
                       start_at="2026-11-10T09:00").json()["id"]
-        self.c.patch(f"/api/appointments/{a}/status", json={"status": "completed"}, headers=self.h)
+        self.done(a)
         r = self.c.get("/api/reports/summary?month=2026-11", headers=self.h).json()
         self.assertEqual(r["revenue"], 2000.0)
 
@@ -233,7 +244,7 @@ class TestPayroll(Base):
         for th, sv, hr in done:
             a = self.post("/api/appointments", customer_id=c, therapist_id=th, service_id=sv,
                           start_at=f"2026-11-12T{hr}:00").json()["id"]
-            self.c.patch(f"/api/appointments/{a}/status", json={"status": "completed"}, headers=self.h)
+            self.done(a)
         # booked (not done) does not count as revenue
         self.post("/api/appointments", customer_id=c, therapist_id=t2, service_id=s2, start_at="2026-11-13T09:00")
         r = self.c.get("/api/reports/summary?month=2026-11", headers=self.h).json()
@@ -327,7 +338,7 @@ class TestEdits(Base):
         t, s, c = self.seed()
         a = self.post("/api/appointments", customer_id=c, therapist_id=t, service_id=s,
                       start_at="2026-11-10T10:00").json()["id"]
-        self.c.patch(f"/api/appointments/{a}/status", json={"status": "completed"}, headers=self.h)
+        self.done(a)
         r = self.put(f"/api/appointments/{a}", customer_id=c, therapist_id=t, service_id=s, start_at="2026-11-10T11:00")
         self.assertEqual(r.status_code, 409)
         self.assertEqual(self.put("/api/appointments/999", customer_id=c, therapist_id=t, service_id=s,
@@ -445,7 +456,7 @@ class TestPostgres(Base):
         t, s, c = self.seed(pct=7.5)
         a = self.post("/api/appointments", customer_id=c, therapist_id=t, service_id=s,
                       start_at="2026-11-10T09:00", price=333.33).json()["id"]
-        self.c.patch(f"/api/appointments/{a}/status", json={"status": "completed"}, headers=self.h)
+        self.done(a)
         p = self.c.get(f"/api/payroll/{t}/2026-11", headers=self.h).json()
         self.assertEqual((p["service_revenue"], p["incentive"]), (333.33, 25.0))  # 24.99975 -> 25.00
 
@@ -453,13 +464,13 @@ class TestPostgres(Base):
         t, s, c = self.seed()
         for start in ("2026-10-31T23:00", "2026-11-01T00:00", "2026-11-30T23:00", "2026-12-01T00:00"):
             a = self.booking(t, s, c, start).json()["id"]
-            self.c.patch(f"/api/appointments/{a}/status", json={"status": "completed"}, headers=self.h)
+            self.done(a)
         self.assertEqual(self.c.get(f"/api/payroll/{t}/2026-11", headers=self.h).json()["services_count"], 2)
 
     def test_december_rolls_into_next_year(self):
         t, s, c = self.seed()
         a = self.booking(t, s, c, "2026-12-31T20:00").json()["id"]
-        self.c.patch(f"/api/appointments/{a}/status", json={"status": "completed"}, headers=self.h)
+        self.done(a)
         self.assertEqual(self.c.get(f"/api/payroll/{t}/2026-12", headers=self.h).json()["services_count"], 1)
 
     def test_timestamps_render_as_iso_strings(self):
@@ -786,8 +797,7 @@ class TestTherapistShifts(Base):
         self.assign(t, shift, 4)
         aid = self.post("/api/appointments", customer_id=c, therapist_id=t, service_id=s,
                         start_at="2026-11-20T10:00", duration_min=90).json()["id"]
-        completed = self.c.patch(f"/api/appointments/{aid}/status",
-                                 json={"status": "completed"}, headers=self.h)
+        completed = self.done(aid)
         self.assertEqual(completed.status_code, 200, completed.text)
 
         report = self.c.get("/api/reports/shifts?month=2026-11", headers=self.h)
@@ -1071,7 +1081,7 @@ class TestPriorityOneOperations(Base):
         t, s, c = self.seed()
         a = self.post("/api/appointments", customer_id=c, therapist_id=t, service_id=s,
                       start_at="2026-11-20T10:00").json()["id"]
-        self.c.patch(f"/api/appointments/{a}/status", json={"status": "completed"}, headers=self.h)
+        self.done(a)
         r = self.c.get("/api/dashboard", headers=self.h)
         self.assertEqual(r.status_code, 200, r.text)
         body = r.json()
@@ -1149,8 +1159,7 @@ class TestPriorityOneOperations(Base):
         self.assertEqual(paid.status_code, 201, paid.text)
         self.assertEqual(paid.json()["balance_due"], 0.0)
 
-        completed = self.c.patch(f"/api/appointments/{a}/status",
-                                 json={"status": "completed"}, headers=self.h)
+        completed = self.done(a)
         self.assertEqual(completed.status_code, 200, completed.text)
         self.assertIsNone(completed.json()["payment"])
 
@@ -1608,8 +1617,9 @@ class TestOpsInsights(Base):
 
     def test_dues_combine_appointments_and_memberships(self):
         t, s, c = self.seed()
-        a = self.post("/api/appointments", customer_id=c, therapist_id=t, service_id=s, start_at="2026-11-20T10:00").json()["id"]
-        self.c.patch(f"/api/appointments/{a}/status", json={"status": "completed"}, headers=self.h)
+        # an old visit entered from records may still owe money (a visit completed today is settled at checkout)
+        a = self.post("/api/appointments", customer_id=c, therapist_id=t, service_id=s, start_at="2026-11-20T10:00",
+                      complete_now=True).json()["id"]
         self.assertEqual(self.c.get("/api/dues", headers=self.h).json()["totals"]["total_due"], 2000)
         self.post(f"/api/appointments/{a}/payments", amount=500, method="cash")
         self.post(f"/api/customers/{c}/plans", plan_type="rupees", amount=3000, price_paid=3000, paid=False, name="Wallet")
