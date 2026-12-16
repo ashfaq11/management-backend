@@ -18,8 +18,10 @@ ast-serialize==0.13.1
     # via mypy
 boolean-py==5.0
     # via license-expression
-cachecontrol==0.15.0
-    # via pip-audit
+cachecontrol[filecache]==0.15.0
+    # via
+    #   cachecontrol
+    #   pip-audit
 certifi==2026.11.20
     # via
     #   -c requirements.txt
@@ -43,7 +45,7 @@ et-xmlfile==2.0.0
     # via
     #   -c requirements.txt
     #   openpyxl
-fastapi==0.166.0
+fastapi==0.168.0
     # via
     #   -c requirements.txt
     #   -r requirements.in
@@ -104,8 +106,6 @@ pillow==13.0.0
     # via
     #   -c requirements.txt
     #   reportlab
-pip==26.3
-    # via pip-api
 pip-api==0.0.35
     # via pip-audit
 pip-audit==2.10.1
@@ -114,7 +114,7 @@ pip-requirements-parser==32.0.1
     # via pip-audit
 platformdirs==4.14.10
     # via pip-audit
-psycopg==3.3.10
+psycopg[binary,pool]==3.3.10
     # via
     #   -c requirements.txt
     #   -r requirements.in
@@ -152,7 +152,7 @@ requests==2.34.2
     #   pip-audit
 rich==15.0.0
     # via pip-audit
-ruff==0.17.6
+ruff==0.17.7
     # via -r requirements-dev.in
 sortedcontainers==2.4.0
     # via cyclonedx-python-lib
@@ -167,7 +167,6 @@ tomli-w==1.2.0
 typing-extensions==4.16.0
     # via
     #   -c requirements.txt
-    #   anyio
     #   fastapi
     #   mypy
     #   opentelemetry-api

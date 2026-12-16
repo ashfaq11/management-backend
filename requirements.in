@@ -1,6 +1,6 @@
 # Direct runtime dependencies (loose). `requirements.txt` is the pinned lock generated from this file:
 #   uv pip compile requirements.in -o requirements.txt --python-version 3.13
-fastapi>=0.110
+fastapi>=0.168.0
 uvicorn>=0.29
 reportlab>=4.0
 openpyxl>=3.1
