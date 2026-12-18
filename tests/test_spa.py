@@ -1372,7 +1372,8 @@ class TestDashboardShifts(Base):
         import datetime as d
         t, _, _ = self.seed()
         sh = self.post("/api/shifts", name="Morning", start_time="09:00", end_time="15:00").json()["id"]
-        dow = d.date.today().weekday()
+        # the business's own 'today' (its timezone), not the machine's UTC date
+        dow = d.date.fromisoformat(str(self.c.get("/api/dashboard", headers=self.h).json()["date"])[:10]).weekday()
         r = self.post("/api/shift-assignments", therapist_id=t, shift_id=sh, day_of_week=dow)
         self.assertEqual(r.status_code, 201, r.text)
         rows = self.c.get("/api/dashboard", headers=self.h).json()["today_shifts"]
