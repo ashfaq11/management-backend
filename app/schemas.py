@@ -112,6 +112,9 @@ class TherapistIn(BaseModel):
     phone: Optional[str] = None
     fixed_salary: float = Field(ge=0)
     incentive_percent: float = Field(ge=0, le=100)
+    hourly_rate: float = Field(default=0, ge=0, le=100000)  # incentive per completed hour
+    hourly_min_appointments: int = Field(default=0, ge=0, le=10000)  # month's appointments needed first; 0 = always
+    hourly_min_hours: float = Field(default=0, ge=0, le=10000)  # month's hours needed first; 0 = none
     is_active: bool = True
     joined_on: Optional[dt.date] = None
     email: Optional[str] = None
@@ -132,7 +135,7 @@ class TherapistIn(BaseModel):
     upi_id: Optional[str] = None
 
 
-THERAPIST_DETAILS = ("email", "gender", "dob", "address", "specialities", "experience_years", "notes", "emergency_name", "emergency_phone", "id_proof_type", "id_proof_number", "bank_name", "bank_account_name", "bank_account_number", "bank_ifsc", "upi_id")
+THERAPIST_DETAILS = ("email", "gender", "dob", "address", "specialities", "experience_years", "notes", "emergency_name", "emergency_phone", "id_proof_type", "id_proof_number", "bank_name", "bank_account_name", "bank_account_number", "bank_ifsc", "upi_id", "hourly_rate", "hourly_min_appointments", "hourly_min_hours")
 
 
 def details(b) -> tuple:

@@ -1088,11 +1088,17 @@ Staff who perform services and are paid on payslips. Never deleted, only set ina
 | `bank_account_number` | text | yes |  | Salary account number |
 | `bank_ifsc` | text | yes |  | Salary account IFSC |
 | `upi_id` | text | yes |  | UPI ID for salary |
+| `hourly_rate` | numeric(10,2) | no | `0` | Incentive paid for each completed hour of service in a month (e.g. 30 per hour: 350 hours = 10,500); 0 = no hourly incentive. |
+| `hourly_min_appointments` | integer | no | `0` | Completed appointments needed in the month before the hourly incentive is earned; 0 = no minimum, every completed hour always earns it. |
+| `hourly_min_hours` | numeric(7,2) | no | `0` | Completed hours needed in the month before the hourly incentive is earned; 0 = no minimum hours. |
 
 **Constraints**
 
 - Check `therapists_experience_years_check`: `CHECK ((experience_years >= (0)::numeric))`
 - Check `therapists_fixed_salary_check`: `CHECK ((fixed_salary >= (0)::numeric))`
+- Check `therapists_hourly_min_appointments_check`: `CHECK ((hourly_min_appointments >= 0))`
+- Check `therapists_hourly_min_hours_check`: `CHECK ((hourly_min_hours >= (0)::numeric))`
+- Check `therapists_hourly_rate_check`: `CHECK ((hourly_rate >= (0)::numeric))`
 - Check `therapists_incentive_percent_check`: `CHECK (((incentive_percent >= (0)::numeric) AND (incentive_percent <= (100)::numeric)))`
 - Check `therapists_name_check`: `CHECK ((length(btrim(name)) > 0))`
 - Foreign key `therapists_spa_id_fkey`: `FOREIGN KEY (spa_id) REFERENCES spas(id)`
