@@ -67,7 +67,7 @@ def build(ctx) -> APIRouter:
             a = days.get(r["therapist_id"]) or {}
             r["present_days"] = a.get("present", 0); r["shift_days"] = a.get("scheduled", 0); r["away_days"] = a.get("away", 0)
         return {"month": month, "therapists": rows,
-                "total_incentive": round(sum(r["incentive"] + r["extra_incentive"] for r in rows), 2),
+                "total_incentive": round(sum(r["incentive"] + r["hourly_incentive"] + r["extra_incentive"] for r in rows), 2),
                 "total_payroll": round(sum(r["net_pay"] for r in rows), 2)}
 
     def payslip_for(tid: int, month: str, spa: int):

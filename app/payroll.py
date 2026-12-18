@@ -1,7 +1,9 @@
-"""Payroll rules, in one place: net = fixed salary + incentive.
+"""Payroll rules, in one place: net = fixed salary + incentive + hourly incentive + extras - deductions.
 
 Incentive = sum of price of the therapist's COMPLETED appointments in the month
 x the therapist's incentive_percent. Prices are snapshotted on the appointment.
+Hourly incentive = completed hours in the month x hourly_rate, earned once the month's completed appointments reach
+hourly_min_appointments (0 = always earned).
 """
 import calendar
 import datetime as dt
@@ -30,7 +32,7 @@ def month_bounds(month: str):
 def compute_payslip(db, therapist: dict, month: str) -> dict:
     lo, hi = month_bounds(month)
     rows = db.all(
-        """SELECT a.id, a.start_at, a.price, c.name AS customer, s.name AS service
+        """SELECT a.id, a.start_at, a.price, a.duration_min, c.name AS customer, s.name AS service
            FROM appointments a JOIN customers c ON c.id=a.customer_id
            JOIN services s ON s.id=a.service_id
            WHERE a.therapist_id=%s AND a.status='completed' AND a.start_at >= %s AND a.start_at < %s
@@ -38,6 +40,13 @@ def compute_payslip(db, therapist: dict, month: str) -> dict:
     revenue = sum((money(r["price"]) for r in rows), Decimal("0"))
     pct = Decimal(str(therapist["incentive_percent"]))
     incentive = money(revenue * pct / 100)
+    minutes = sum(int(r["duration_min"] or 0) for r in rows)
+    hours = (Decimal(minutes) / 60).quantize(Q, ROUND_HALF_UP)
+    rate = money(therapist.get("hourly_rate") or 0)
+    need = int(therapist.get("hourly_min_appointments") or 0)
+    need_hours = money(therapist.get("hourly_min_hours") or 0)
+    qualified = len(rows) >= need and hours >= need_hours
+    hourly = money(hours * rate) if qualified else Decimal("0")
     fixed = money(therapist["fixed_salary"])
     joined_on = therapist.get("joined_on")
     if joined_on:
@@ -61,9 +70,11 @@ def compute_payslip(db, therapist: dict, month: str) -> dict:
         "fixed_salary": float(fixed), "services_count": len(rows),
         "service_revenue": float(revenue), "incentive_percent": float(pct),
         "incentive": float(incentive), "extra_incentive": float(extra),
+        "hours": float(hours), "hourly_rate": float(rate), "hourly_min_appointments": need, "hourly_min_hours": float(need_hours),
+        "hourly_qualified": qualified, "hourly_incentive": float(hourly),
         "deductions_total": float(cut),
         "deductions": [{**x, "amount": float(money(x["amount"]))} for x in deductions],
-        "net_pay": float(fixed + incentive + extra - cut), "lines": rows,
+        "net_pay": float(fixed + incentive + hourly + extra - cut), "lines": rows,
         "bonuses": [{**b, "amount": float(money(b["amount"]))} for b in bonuses],
     }
 
@@ -470,7 +481,7 @@ def amt(v) -> str:
 def payslip_pdf(p: dict, business: str, generated_by: str = "") -> bytes:
     d = _Pdf(business, "Payslip", period_label(p["month"]), p["therapist"], generated_by=generated_by)
     d.kpis([("Net pay", f"{_sym()}{amt(p['net_pay'])}"), ("Fixed salary", f"{_sym()}{amt(p['fixed_salary'])}"),
-            ("Incentive", f"{_sym()}{amt(p['incentive'] + p.get('extra_incentive', 0))}"),
+            ("Incentive", f"{_sym()}{amt(p['incentive'] + p.get('hourly_incentive', 0) + p.get('extra_incentive', 0))}"),
             ("Services done", str(p["services_count"]))])
     att = p.get("attendance")
     if att:  # for information only: days away never change the pay below
@@ -481,6 +492,9 @@ def payslip_pdf(p: dict, business: str, generated_by: str = "") -> bytes:
     rows = [["Description", f"Amount ({_sym()})"], ["Fixed salary", amt(p["fixed_salary"])],
             [f"Incentive: {p['incentive_percent']:g}% of {_sym()}{amt(p['service_revenue'])} from {p['services_count']} services",
              amt(p["incentive"])],
+            *([[f"Hourly incentive: {p['hours']:g} hrs x {_sym()}{amt(p['hourly_rate'])}"
+                + ("" if p.get("hourly_qualified", True) else f" (minimum: {p['hourly_min_appointments']} appointments / {p['hourly_min_hours']:g} hrs; done {p['services_count']} / {p['hours']:g})"),
+                amt(p["hourly_incentive"])]] if p.get("hourly_rate") else []),
             *[[f"Extra incentive, {b['on_date']}" + (f" - {b['note']}" if b.get("note") else ""), amt(b["amount"])]
               for b in p.get("bonuses", [])],
             *[[f"Deduction ({x['kind']}), {x['on_date']} - {x['reason']}", "- " + amt(x["amount"])]

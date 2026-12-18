@@ -80,6 +80,46 @@ class Base(unittest.TestCase):
         return t, s, c
 
 
+class TestHourlyIncentive(Base):
+    def _month(self, rate, need, n, min_hours=0):
+        t = self.post("/api/therapists", name="Asha", fixed_salary=1000, incentive_percent=0,
+                      hourly_rate=rate, hourly_min_appointments=need, hourly_min_hours=min_hours).json()["id"]
+        s = self.post("/api/services", name="Massage", price=100, duration_min=90).json()["id"]
+        c = self.post("/api/customers", name="Ravi", phone="9990001111").json()["id"]
+        for i in range(n):
+            a = self.post("/api/appointments", customer_id=c, therapist_id=t, service_id=s,
+                          start_at=f"2026-11-{10 + i:02d}T10:00").json()["id"]
+            self.done(a)
+        return t
+
+    def test_rate_times_completed_hours(self):
+        t = self._month(30, 0, 2)  # 2 x 90 min = 3 h x 30
+        p = self.c.get(f"/api/payroll/{t}/2026-11", headers=self.h).json()
+        self.assertEqual((p["hours"], p["hourly_incentive"], p["hourly_qualified"], p["net_pay"]), (3.0, 90.0, True, 1090.0))
+        inc = self.c.get("/api/reports/incentives?month=2026-11", headers=self.h).json()
+        self.assertEqual(inc["total_incentive"], 90.0)
+
+    def test_minimum_appointments_gate(self):
+        t = self._month(30, 3, 2)  # needs 3, did 2
+        p = self.c.get(f"/api/payroll/{t}/2026-11", headers=self.h).json()
+        self.assertEqual((p["hours"], p["hourly_qualified"], p["hourly_incentive"], p["net_pay"]), (3.0, False, 0.0, 1000.0))
+        self.assertTrue(self.c.get(f"/api/payroll/{t}/2026-11/pdf", headers=self.h).content.startswith(b"%PDF"))
+
+    def test_minimum_hours_gate_and_none(self):
+        t = self._month(30, 0, 2, min_hours=4)  # 3 h done, needs 4
+        p = self.c.get(f"/api/payroll/{t}/2026-11", headers=self.h).json()
+        self.assertEqual((p["hourly_qualified"], p["hourly_incentive"]), (False, 0.0))
+        self.c.put(f"/api/therapists/{t}", json={"name": "Asha", "fixed_salary": 1000, "incentive_percent": 0, "hourly_rate": 30,
+                                                "hourly_min_hours": 3}, headers=self.h)
+        p = self.c.get(f"/api/payroll/{t}/2026-11", headers=self.h).json()
+        self.assertEqual((p["hourly_qualified"], p["hourly_incentive"]), (True, 90.0))
+
+    def test_gate_met_pays(self):
+        t = self._month(30, 2, 2)
+        p = self.c.get(f"/api/payroll/{t}/2026-11", headers=self.h).json()
+        self.assertEqual((p["hourly_qualified"], p["hourly_incentive"]), (True, 90.0))
+
+
 class TestAuth(Base):
     def test_requires_login(self):
         self.assertEqual(self.c.get("/api/customers").status_code, 401)
