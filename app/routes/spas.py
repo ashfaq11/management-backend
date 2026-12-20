@@ -109,7 +109,7 @@ def build(ctx) -> APIRouter:
 
     @router.put("/api/spa/templates")
     def set_templates(b: dict[str, str], u=Depends(admin)):
-        keep = {k: v.strip()[:1000] for k, v in b.items() if k in ("reminder", "receipt", "topup", "renew", "hello") and v and v.strip()}
+        keep = {k: v.strip()[:1000] for k, v in b.items() if k in ("reminder", "receipt", "topup", "renew", "hello", "dues", "confirmation", "thankyou") and v and v.strip()}
         db.run("UPDATE spas SET wa_templates=%s::jsonb WHERE id=%s", (json.dumps(keep), u["spa"]))
         return keep
 

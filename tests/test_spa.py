@@ -120,6 +120,25 @@ class TestHourlyIncentive(Base):
         self.assertEqual((p["hourly_qualified"], p["hourly_incentive"]), (True, 90.0))
 
 
+class TestMembershipOnAppointments(Base):
+    def test_list_carries_membership_for_messages(self):
+        t, s, c = self.seed()
+        a = self.post("/api/appointments", customer_id=c, therapist_id=t, service_id=s, start_at="2026-11-10T10:00").json()["id"]
+        self.assertIsNone(self.c.get(f"/api/appointments?id={a}", headers=self.h).json()[0]["membership_id"])
+        pid = self.post(f"/api/customers/{c}/plans/import", name="Plus", plan_type="hours", purchased_amount=10,
+                        purchased_on="2026-11-01", price_paid=8000, payment_method="cash", sessions=[]).json()["id"]
+        row = self.c.get(f"/api/appointments?id={a}", headers=self.h).json()[0]
+        self.assertEqual((row["membership_id"], row["membership_unit"], float(row["membership_left"])), (pid, "hours", 10.0))
+        self.c.patch(f"/api/appointments/{a}/status", json={"status": "completed", "plan_type": "hours"}, headers=self.h)
+        row = self.c.get(f"/api/appointments?id={a}", headers=self.h).json()[0]
+        self.assertEqual((row["membership_id"], float(row["membership_left"])), (pid, 9.0))
+
+    def test_message_templates_can_be_saved(self):
+        r = self.c.put("/api/spa/templates", json={"confirmation": "Hi {name}", "thankyou": "Thanks {name}", "dues": "Pay"}, headers=self.h)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(set(r.json()), {"confirmation", "thankyou", "dues"})
+
+
 class TestAuth(Base):
     def test_requires_login(self):
         self.assertEqual(self.c.get("/api/customers").status_code, 401)
