@@ -19,7 +19,7 @@ click==8.5.1
     # via uvicorn
 et-xmlfile==2.0.0
     # via openpyxl
-fastapi==0.166.0
+fastapi==0.168.3
     # via -r requirements.in
 h11==0.16.0
     # via
@@ -39,7 +39,7 @@ opentelemetry-api==1.46.1
     # via fastapi
 pillow==13.0.0
     # via reportlab
-psycopg==3.3.10
+psycopg[binary,pool]==3.3.10
     # via -r requirements.in
 psycopg-binary==3.3.10
     # via psycopg
@@ -55,7 +55,6 @@ starlette==1.10.0
     # via fastapi
 typing-extensions==4.16.0
     # via
-    #   anyio
     #   fastapi
     #   opentelemetry-api
     #   psycopg-pool
@@ -66,5 +65,5 @@ typing-inspection==0.4.5
     # via
     #   fastapi
     #   pydantic
-uvicorn==0.56.0
+uvicorn==0.58.0
     # via -r requirements.in
