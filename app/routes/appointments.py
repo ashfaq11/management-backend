@@ -112,9 +112,20 @@ def build(ctx) -> APIRouter:
                                    AND r.spa_id=a.spa_id AND r.reversed_at IS NULL) THEN 'partial'
                               ELSE 'pending' END AS payment_status,
                          (SELECT r.unit FROM plan_redemptions r WHERE r.appointment_id=a.id AND r.spa_id=a.spa_id
-                           AND r.reversed_at IS NULL ORDER BY r.created_at DESC,r.id DESC LIMIT 1) AS plan_unit
+                           AND r.reversed_at IS NULL ORDER BY r.created_at DESC,r.id DESC LIMIT 1) AS plan_unit,
+                         mp.id AS membership_id, mp.plan_type AS membership_unit, mp.balance AS membership_left
                  FROM appointments a JOIN customers c ON c.id=a.customer_id
                  JOIN services s ON s.id=a.service_id JOIN therapists t ON t.id=a.therapist_id
+                 LEFT JOIN LATERAL (
+                   -- the membership for messages: the one this visit used, else the customer's usable one with most left
+                   SELECT p.id, p.plan_type, p.balance FROM customer_plans p
+                   WHERE p.spa_id=a.spa_id AND p.customer_id=a.customer_id AND p.paid_at IS NOT NULL
+                     AND (p.expires_on IS NULL OR p.expires_on >= CURRENT_DATE)
+                   ORDER BY (p.id = (SELECT r.plan_id FROM plan_redemptions r WHERE r.appointment_id=a.id
+                                     AND r.spa_id=a.spa_id AND r.reversed_at IS NULL
+                                     ORDER BY r.created_at DESC, r.id DESC LIMIT 1)) DESC NULLS LAST,
+                            (p.balance > 0) DESC, p.balance DESC, p.id DESC LIMIT 1
+                 ) mp ON TRUE
                  LEFT JOIN LATERAL (
                    SELECT SUM(p.amount-COALESCE((SELECT SUM(rf.amount) FROM payment_refunds rf
                                                   WHERE rf.payment_id=p.id AND rf.spa_id=p.spa_id),0)) AS paid_amount
